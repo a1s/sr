@@ -402,7 +402,9 @@ the page. The two measurements can disagree, since the footer is built when
 the column ends and a `printwhen` or a stretch field may answer differently
 by then. Where they do, the reservation is what the frame was inset by
 and the second measurement is what is drawn. On the first page the
-reservation is measured before any record has been read.
+reservation is measured before the first record has entered the record
+loop, so it reads that record [ahead](#before-the-first-record), and
+nothing of it has been counted or folded yet.
 
 A footer is placed flush against the frame's reserved bottom band — including
 a column footer. For content that should follow immediately below the last band,
@@ -411,11 +413,11 @@ use a group `summary`.
 **Flush means the frame's bottom edge, not the reservation's.** The two are
 the same place whenever the two measurements agree, and where they do not,
 this is what keeps the band on the page: a footer guarded by
-`printwhen="THIS != None"` -- the guard [below](#what-a-header-or-footer-sees)
-recommends -- prints nothing at reservation, because there is no record yet,
-and reserves nothing; at the end of the page it prints, and its bottom edge
-is the frame's. A footer that measured taller than its reservation therefore
-grows upward, into the content, rather than off the paper.
+`printwhen="PAGE_COUNT > 0"` prints nothing at reservation, because no row
+is on the page yet, and reserves nothing; at the end of the page it prints,
+and its bottom edge is the frame's. A footer that measured taller than
+its reservation therefore grows upward, into the content, rather than
+off the paper.
 
 Deferred values inside a header or footer are sized from their placeholder
 content; see [deferred evaluation](#deferred-evaluation).
@@ -453,7 +455,8 @@ and a page header the page it opens.
 In both, the names resolve as they do anywhere else. Specifically:
 
 - `THIS` is the last record that entered the [record loop](#the-record-loop),
-  and the record field names read from it.
+  and the record field names read from it. Before the first has entered it,
+  `THIS` is that first record, [read ahead](#before-the-first-record).
 - Counters hold their current values: end-of-page values in a page footer,
   and the reset values in the next page's header.
 - Variables hold their accumulated values. In a footer that is before the reset
@@ -462,35 +465,69 @@ In both, the names resolve as they do anywhere else. Specifically:
   [unspecified](expressions.md#between-a-groups-runs) values between its
   runs, and the last page's footers come after every group's last run.
 
-**At a group break** an eject can end the page, or the column, that the
-runs which ended are on, and begin the one the new runs start on. That is
-so while nothing of the new record has been placed: an eject a keep-together
-rule causes as a group opens, one of its title's `eject` nodes, the title
-not fitting, and for a group whose title does not print, the first detail
-band not fitting or one of its `eject` nodes. So is the end of the page
-that a [subreport with pages of its own](#pages) makes when it runs before
-one of those bands, with a negative `seq`. Such an eject's footers are
-built against the context the break's summaries were built in: `THIS` and
-`ITEM_NUMBER` are the previous record's, every group of the break reads
-as its ended run left it, and every variable holds what it held then.
-Its headers are built against the new record, with every group of the
-break at the start of its new run: `_COUNT` at 0, `_PAGE_NUMBER` at 1,
-and the variables it resets reset. As in the headers of any eject a band
-causes, the band's own fold is not in them yet: a group's `iter="group"`
-fold goes with its title, and is counted on the page the title lands on.
+**Before anything of a record is placed** an eject can end the page,
+or the column, that the records before it are on, and begin the one the
+record starts on. That is so from when the record enters the record loop
+until a band of it has been placed: its `detail` band not fitting, one of
+that band's `eject` nodes, or a
+[`mintailrows`](#group-minrows-and-mintailrows) rule moving it on, and at
+a group break, an eject a keep-together rule causes as a group opens, one
+of its title's `eject` nodes, or the title not fitting. So is the end of
+the page that a [subreport with pages of its own](#pages) makes when it
+runs before one of those bands, with a negative `seq`. Such an eject's
+footers are built against the previous record: `THIS` and `ITEM_NUMBER`
+are that record's. At a group break every group of the break reads as
+its ended run left it, as in the break's summaries: its `_COUNT`, its
+`_PAGE_NUMBER`, and every variable the break resets. Every other name
+reads as it stands once the new record's folds are [rolled back](#rollback),
+as in the footers of any eject a band causes. So a variable the break folds
+without resetting it holds what the summaries read, and the counters and
+a `reset="page"` total are the page's own, also where one record causes
+two such ejects and the second ends a page with nothing on it. The eject's
+headers are built against the new record, and at a group break with every
+group of the break at the start of its new run: `_COUNT` at 0,
+`_PAGE_NUMBER` at 1, and the variables it resets reset. The new record's
+folds are not in them yet either: a group's `iter="group"` fold goes with
+its title, or with the first band of its run where no title prints, and
+is counted on the page that band lands on.
 
 Once a band of the new record has been placed, an outer group's title for
 one, an eject is built as any other, and a group of the break that has not
 opened yet is [between its runs](expressions.md#between-a-groups-runs) in
 its footers.
 
-Before the first record — on a page filled by a tall `title`, or in a report with
-no data at all — `THIS` is `None` and reading a record field from it is an error.
-A header or footer that names a record field must therefore guard for it:
+#### Before the first record
+
+Until the first record enters the record loop, the report reads it ahead:
+`THIS` is the first record and `ITEM_NUMBER` is 1. That covers everything
+built or evaluated before the loop: the report's `title`, the header and
+the footer reservation of every page and column opened then, the footer
+of a page the `title` fills, and the deferred values those bands register;
+the `init` that seeds every variable at the start of the report, and again
+at any reset before the loop; and the fold of an `iter="report"` variable.
+It also covers the footers of an eject that the first record's bands cause
+before any of them is placed, which, as for any record, read `THIS` and
+`ITEM_NUMBER` as they were before that record entered the loop. So the
+first page's header can name a field of the first record without a guard.
+
+Only those two names read ahead, with the fields `THIS` carries. No counter
+has counted the record and no row of it has been folded in, so a variable
+holds only what its `init` and an `iter="report"` fold gave it, each of
+which reads the record as any expression evaluated then does. A warning
+raised before the loop carries no `record`, since no record produced it.
+
+In a report with no records `THIS` is `None` throughout, `ITEM_NUMBER`
+is 0, and reading a record field is an error. A band that names one
+and may be built over no data guards for that:
 
 ```kdl
 field expr="region" printwhen="THIS != None"
 ```
+
+The guard is a `printwhen`, or a test that reads the field through `THIS`:
+`THIS.region if THIS != None else ''`. A test beside the bare name does not
+work, because every name an expression uses is bound before it runs, so
+`THIS != None and region` fails on `region` before `and` is reached.
 
 ### `swapheader` and `swapfooter`
 
@@ -1386,14 +1423,16 @@ on one run and to a page on the next.
 
 For each record, in this order:
 
-1. `THIS` and `ITEM_NUMBER` advance.
+1. `THIS` and `ITEM_NUMBER` advance. For the first record that
+   changes nothing a band reads, since they have read it
+   [ahead](#before-the-first-record).
 2. Evaluate every group's `expr`, outermost first. The outermost that changed
    determines the break level; every group nested inside it breaks too.
-3. For each breaking group, **innermost first**: place its `summary`, built against
-   the **previous** record's context, so a group summary can print its own total.
-   The previous record's context is the whole of it: `THIS` and `ITEM_NUMBER`
-   are the previous record's while the summaries are placed, including in
-   the footers and headers of any eject a summary causes.
+3. For each breaking group, **innermost first**: place its `summary`,
+   built against the **previous** record's context, so a group summary
+   can print its own total. The previous record's context is the whole of it:
+   `THIS` and `ITEM_NUMBER` are the previous record's while the summaries are
+   placed, including in the footers and headers of any eject a summary causes.
 4. Reset variables whose scope just ended, and every breaking group's
    `_COUNT` to 0 and its `_PAGE_NUMBER` to 1. Each breaking group's new
    run begins here, and is **opening** until a band of it is placed.
@@ -1403,7 +1442,8 @@ For each record, in this order:
    in an outer group's summary or title, is
    [unspecified](expressions.md#between-a-groups-runs). An eject in
    steps 5 and 6 before anything of the new record has been placed
-   is built on both sides of the break; see
+   builds its footers against the previous record, and its headers
+   against the new one, with or without a break; see
    [what a header or footer sees](#what-a-header-or-footer-sees).
 6. Iterate `item`-scoped variables; then, where the `detail` band prints,
    `detail`-scoped variables; then place the `detail` band.
@@ -1443,6 +1483,11 @@ nor loses one to the reset in between.
 A group's title is a band like any other here, and its fold is the
 group-scoped iteration of step 5. A title that moves to the next page
 takes its group's iteration with it, as a detail band takes its own.
+A group with no title, or one whose title does not print, has no band
+of its own to carry the iteration, so the first band of its new run
+carries it: every eject before that band is placed rolls the iteration
+back with the band's own fold, and applies it again after. So a run
+counts on the page it begins on, with a title or without one.
 
 A band that is split is committed, head first, and nothing is rolled back:
 its fold belongs to the page its head is on.
@@ -1456,7 +1501,8 @@ After the last record, every group still open is closed, innermost first:
 its summary is placed against the last record's context, as step 3 places
 one at a break. Then the fragment of any balanced frame is balanced, the
 report's `summary` is placed, and the last page's footers are placed,
-innermost first.
+innermost first. A last page that is [empty](#pages), with no band drawn
+on it, is left out instead, where the document has a page before it.
 
 ### Report structure
 
@@ -1555,11 +1601,11 @@ where two engines could otherwise disagree.
 - **An eject resolves after its footers**, which is step 2 of the
   [sequence](#sequence), so a deferral in a footer resolves with the
   scope that footer closes. `FINAL` then reads what the footers read.
-  A page that ends at a group break, with nothing of the new record on
-  it, is built against the context the break's summaries were built
-  in, as [what a header or footer sees](#what-a-header-or-footer-sees)
-  says, and so is its `FINAL`: `FINAL.THIS` is the record the page
-  ends with, and the group's names are the run that ended.
+  A page that ends before anything of a record is on it is built
+  against the previous record, as
+  [what a header or footer sees](#what-a-header-or-footer-sees) says,
+  and so is its `FINAL`: `FINAL.THIS` is the record the page ends
+  with, and at a group break the group's names are the run that ended.
 - **Every eject ends a column**, in whichever frame it happens.
   A `column` deferral outside any frame with columns, in a page
   header say, resolves at the first column eject on its page,
@@ -1802,9 +1848,9 @@ counters, `PAGE_COUNT` and `COLUMN_COUNT` among them, start again with the
 host's page and column.
 
 A band the child commits is something of the host band's on the page. So a host
-band at a group break, with nothing of its new record placed yet, has begun its
-new runs once the child commits a band: a page the child ends after that ends
-the new runs, and its footers are built against the new record, per
+band with nothing of its record placed yet has that record on the page once the
+child commits a band: a page the child ends after that has its footers built
+against the host's new record, and at a group break it ends the new runs, per
 [what a header or footer sees](#what-a-header-or-footer-sees).
 
 It may open a `columns` block. That reserves a frame inside the host's rather
@@ -1878,9 +1924,33 @@ of the new record ends a page that holds none of it, so that page's footers
 read the runs that ended, and the new runs begin on the page the host resumes on.
 
 An empty sequence still runs the child, which still begins on a page of its own
-and prints its title and summary there. And the host resumes on a fresh page
-whether or not anything of it follows, so a subreport on the last band of
-a report that has no summary leaves an empty page at the end.
+and prints its title and summary there. A child with neither leaves no page,
+since the page it began is [empty](#pages) when its report ends.
+
+A page is **empty** while no band placed on it has drawn anything:
+no mark and no outline entry, from a band of the report's or one
+an inline subreport places. Its headers and footers do not count.
+An empty page is left out where a subreport with pages of its own
+ends it, where the end of that subreport's own report does, and where
+the [end of the report](#the-end-of-the-report) does, unless the document
+would then have no page at all. The page the host resumes on after such
+a subreport is left out whatever ends it while it is empty, a page eject
+included. A page left out gets no footer, and its headers go with it,
+along with the deferred values they registered. Its number is not used:
+`PAGE_NUMBER` goes back by one, and so does each group's `_PAGE_NUMBER`
+that the page advanced, so a page that follows takes the number this one
+had, and is the page the host resumes on in turn where this one was.
+The scopes the page began stay begun, and what was counted on it stays
+counted. A group run whose first band was placed on it is
+[opening](#sequence) again, so its `_PAGE_NUMBER` is 1 on the first
+page of the run that is in the document.
+
+So a subreport on the last band of a report that has no summary
+leaves no empty page at the end, two subreports with pages of their own
+print their pages back to back where the host draws nothing between them,
+and a host whose own bands draw nothing at all prints its subreports'
+pages and nothing else. A band that draws nothing has to be built so:
+a `line` of no length is still a mark.
 
 ### What the lookahead does not see
 

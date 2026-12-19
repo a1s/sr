@@ -64,18 +64,26 @@ guarantee it:
 - **Iteration order is fixed.** Dictionaries preserve insertion order
   and `set` iterates in first-seen order.
 
+A function of an [application module](#application-modules) is
+the program's, and the program promises the same of it:
+[template.md](template.md#modules-from-the-library) says what.
+
 ## Names in scope
 
 Resolution order, first match wins:
 
 1. [Predefined variables](#predefined-variables) — `PAGE_NUMBER`, `THIS`,
    and the rest.
-2. [Modules and builtins](#modules-and-builtins) — `math`, `time`, `format`, …
-3. `parameter` names. A parameter's value has the type its
-   [declaration](template.md#parameter) gives, whether it came
-   from the caller as text, from `default`, or from `defaultexpr`.
-4. `variable` names.
-5. Declared fields of the current data record.
+2. [Modules and builtins](#modules-and-builtins) — `math`, `time`, `regex`,
+   `format`, …
+3. [Application modules](#application-modules), which a program
+   gives the template load.
+4. `parameter` names. A parameter's value has the type its
+   [declaration](template.md#parameter) gives, whether the caller
+   gave it as text or as a typed value, or it came from `default`
+   or `defaultexpr`.
+5. `variable` names.
+6. Declared fields of the current data record.
 
 A record field shadowed by a variable of the same name is reachable as
 `THIS.<name>`. Fields are always reachable that way, which is also how to
@@ -97,8 +105,8 @@ Nested objects come from nested JSON and are declared
 
 | Name | Type | Meaning |
 |---|---|---|
-| `THIS` | record | The current data record. |
-| `ITEM_NUMBER` | int | 1-based index of the current record in the data sequence. Differs from `REPORT_COUNT` when details are suppressed by `printwhen`. |
+| `THIS` | record | The current data record. Before the record loop reaches one, the first record, [read ahead](layout.md#before-the-first-record); `None` in a report with no records. |
+| `ITEM_NUMBER` | int | 1-based index of the current record in the data sequence, so 1 before the record loop reaches one, and 0 in a report with no records. Differs from `REPORT_COUNT` when details are suppressed by `printwhen`. |
 | `DATA_COUNT` | int | Total number of records. |
 | `REPORT_COUNT` | int | Detail sections printed since the start of the report. |
 | `PAGE_COUNT` | int | Detail sections printed since the start of the page. |
@@ -193,10 +201,12 @@ for any of them:
 | `FINAL.THIS.region`, `evaltime="page"` | a field of the record the page ends at |
 
 The record a page ends at is `THIS` as that page's footer sees it: the last
-that entered the record loop, which is the record whose band did not fit
-where a band moved to the next page, and the last of the runs that ended
-where the page ends at a group break. See
-[what a header or footer sees](layout.md#what-a-header-or-footer-sees).
+that entered the record loop, or the one before it where the page ends
+before anything of that record is placed. So where a record's first band
+moves to the next page, it is the record before, and where the page ends
+at a group break, the last of the runs that ended. On a page that ends
+before any record has entered the loop, it is the first record, read ahead.
+See [what a header or footer sees](layout.md#what-a-header-or-footer-sees).
 
 `FINAL` holds only names whose value changes as the report is built: the predefined
 variables and the `variable` accumulators. A `parameter` is constant, and a record
@@ -306,12 +316,17 @@ out-of-range one, so `time.time(year=2005)` is 30 November 2004: month 0
 is the month before January and day 0 the day before the first of it.
 
 A time value has `.year .month .day .hour .minute .second .nanosecond .unix
-.unix_nano`, plus `.in_location(name)` and `.format(layout)`.
+.unix_nano`, plus `.in_location(name)` and `.format(spec)`.
+
+`time.parse_time(s)` reads an RFC 3339 timestamp, offset and all.
+Given a `format`, it reads the text by that format's
+[directives](#date-formats) instead, and a time whose format
+names no zone is in `location`, UTC unless it is given.
 
 Times compare with `<` `<=` `==` and so on. Subtracting two times gives a
 **duration**; adding a duration to a time gives a time. A duration has `.hours
-.minutes .seconds .milliseconds .microseconds .nanoseconds`, all floats, and the
-module supplies the constants `time.hour` `time.minute` `time.second`
+.minutes .seconds .milliseconds .microseconds .nanoseconds`, all floats,
+and the module supplies the constants `time.hour` `time.minute` `time.second`
 `time.millisecond` `time.microsecond` `time.nanosecond` to build them from.
 
 ```
@@ -319,13 +334,11 @@ module supplies the constants `time.hour` `time.minute` `time.second`
 rental_date + 3 * time.hour
 ```
 
-`.format` takes a **Go reference-time layout**:
+`.format` writes a time as `strftime` does:
 
 ```
-rental_date.format("02.01.2006")        # → "24.05.2005"
+rental_date.format("%d.%m.%Y")          # → "24.05.2005"
 ```
-
-For the familiar directives, use `strftime`.
 
 ### `strftime`
 
@@ -333,16 +346,338 @@ For the familiar directives, use `strftime`.
 strftime(t, spec) -> string
 ```
 
-Formats a time using `%Y %y %m %d %H %M %S %j %B %b %A %a %p %I %Z %z %%`.
-Locale-independent — month and day names are English.
+Formats a time by the directives of [date formats](#date-formats).
+`t.format(spec)` writes the same.
 
 ```
-strftime(rental_date, '%d.%m.%Y')
+strftime(rental_date, '%d.%m.%Y')       # → "24.05.2005"
+strftime(rental_date, '%H:%M:%S.%f')    # → "22:53:30.000000"
 ```
+
+### Date formats
+
+Every date format a template spells takes the same directives:
+`strftime`, a time's `.format`, `time.parse_time`, and the `format`
+of a `date` or `datetime` [parameter](template.md#parameter) or
+[member](template.md#records).
+
+| Directive | Writes | Reads |
+|---|---|---|
+| `%Y` | the year, four digits | four digits |
+| `%y` | the year of the century, two digits | two digits: `69` to `99` are 1969 to 1999, `00` to `68` are 2000 to 2068 |
+| `%m` | the month, `01` to `12` | `1` to `12`, the leading zero optional |
+| `%d` | the day of the month, `01` to `31` | `1` to `31`, a leading zero or space optional |
+| `%H` | the hour, `00` to `23` | `0` to `23`, a leading zero or space optional |
+| `%I` | the hour of a twelve-hour clock, `01` to `12` | `1` to `12`, a leading zero or space optional |
+| `%p` | `AM` or `PM` | `AM` or `PM`, which moves an `%I` hour and nothing else |
+| `%M` | the minute, `00` to `59` | `0` to `59` |
+| `%S` | the second, `00` to `59` | `0` to `59` |
+| `%f` | the microseconds, six digits, cut rather than rounded | one to six digits of a fraction: `5` is half a second |
+| `%j` | the day of the year, `001` to `366` | `1` to `366`, which then decides the month and the day |
+| `%B` | the month's name, `January` | a month's name |
+| `%b` | the first three letters of it, `Jan` | the same |
+| `%A` | the weekday's name, `Monday` | a weekday's name, which decides nothing |
+| `%a` | the first three letters of it, `Mon` | the same |
+| `%z` | the offset in hours and minutes, `+0300`; seconds, which some zones' early offsets had, are left off | `Z`, or a sign, hours, minutes, and optionally seconds, with a colon between each or none: `+0300`, `+03:00`, `+03:00:30` |
+| `%Z` | the zone's abbreviation, `EEST`, or the offset where it has none | letters: `UTC`, `GMT`, `UT`, and `Z` are UTC, and any other name leaves the time in its location |
+| `%%` | `%` | `%` |
+
+Names are English whatever the machine's locale, and a digit is an ASCII
+digit, so that a report writes and reads the same on every machine that
+builds it. A directive the table does not list is an error, and so is
+a `%` that ends a format.
+
+Any other text is literal, and a format needs at least one directive
+other than `%%`, which is only a `%`. One with none would write the same
+text for every time, so it is an error. A layout that spells a date by
+example, as `02.01.2006` does, is such a format:
+`rental_date.format("02.01.2006")` is refused, rather than writing
+`02.01.2006` on every row. A `format` property is checked when the
+template loads, and a format in an expression when it runs. An empty
+`format` on a parameter or a member is no format at all, and the value
+is read as RFC 3339.
+
+Reading follows Python's `strptime`, except where this section says
+otherwise. Names and literal text match in any case, and a run of whitespace
+in the format matches any run of whitespace in the text. The whole text
+has to match: text left over is an error. Numbers written together,
+with nothing between them, are each read at their full width, leading zero
+and all: `%d%m%Y` reads `01012005` and refuses `1012005`. Python's `strptime`
+would read that as 10 January, though it is as likely 1 January written
+as a number, which lost its leading zero. The last of them is held
+to its width too, or `%H%M` would read `105`, which is 01:05 written
+as a number, as 10:05. A number on its own still needs no leading zero.
+A field the format does not read is Python's default for it: the year 1900,
+January, the first, and midnight. A date that does not exist, such as
+30 February, is an error, and so is a second of 60. A format cannot read
+the same directive twice.
+
+A time read is in the location the caller gives, which for a parameter
+or a member is UTC, unless the format reads a zone: `%z` takes the offset
+from the text, and `%Z` takes UTC from a name that spells it.
+
+```
+time.parse_time("24.05.2005", format="%d.%m.%Y")
+time.parse_time("24 May 2005 10:53PM +03:00", format="%d %B %Y %I:%M%p %z")
+```
+
+### `regex`
+
+| Function | Returns |
+|---|---|
+| `regex.test(pattern, text)` | `True` when the pattern matches somewhere in the text |
+| `regex.extract(pattern, text)` | the first match, or `None` |
+| `regex.extract_all(pattern, text)` | every match, as a list |
+| `regex.replace(pattern, text, replacement)` | the text with every match replaced |
+| `regex.split(pattern, text)` | the pieces between the matches, as a list |
+| `regex.escape(text)` | a pattern that matches the text literally |
+
+A pattern is written in the syntax [Patterns](#patterns) gives,
+and flags go inside it. The pattern comes first in every function,
+and the arguments may also be given by name: `pattern`, `text`,
+and `replacement`. Each must be a string. Anything else is an error
+that names the function, the argument, and the type, as in
+`regex.test() wants a string text, got NoneType`, so a `nullable`
+field needs a guard: `code and regex.test(p, code)`.
+
+```
+regex.test(r'^\d{4}$', code)                     # "2005" yes, "2005\n" no
+regex.extract(r'\d+', 'Room 12b')                # "12"
+regex.extract(r'(\d{4})-(\d{2})', '2005-05-24')  # ("2005", "05")
+regex.extract_all(r'(\w+)=(\w+)', 'a=1, b=2')    # [("a", "1"), ("b", "2")]
+regex.replace(r'\s+', name, ' ')                 # one space between words
+regex.replace(r'(\d{2})\.(\d{2})\.(\d{4})', d, '$3-$2-$1')
+regex.split(r'[,;]\s*', 'a, b;c')                # ["a", "b", "c"]
+regex.test('^' + regex.escape(prefix) + r'\d+$', code)
+```
+
+`regex.test` is true for a match anywhere in the text. To match
+the whole text, anchor the pattern with `^` and `$`: `$` is the end
+of the text, and never the place before a final newline.
+
+`regex.extract` gives the first match in a shape the pattern decides:
+the match's text when the pattern has no group, that group's text
+when it has one, and a tuple of the groups' texts when it has more.
+`(?:...)` is not a group for this count, and a named group is.
+A group that took no part in the match is `None`, and so is the result
+when nothing matches, so for a pattern with one group `regex.test`
+is what tells the two apart. An empty match is `""`, which is false:
+where a pattern can match empty, compare the result with `None`.
+`regex.extract_all` gives every match, left to right, each in the
+same shape.
+
+`regex.extract_all`, `regex.replace`, and `regex.split` find their
+matches by one rule. After a match, the next search starts where it
+ended, or one character later if the match was empty, and an empty
+match that starts where the previous one ended is left out. So `x*`
+in `abxd` matches `""`, `""`, `x`, and `""`, and replacing it with `-`
+gives `-a-b-d-`. Python's `re` keeps the empty match the rule leaves
+out, and would give `-a-b--d-`.
+
+`regex.split` cuts the text at each match. An empty match at the very
+start or end of the text cuts nothing, a group adds nothing to the
+result, and an empty text is one empty piece. So `regex.split('x*', 'axb')`
+is `["a", "b"]`, and `regex.split(',', 'a,b,')` is `["a", "b", ""]`.
+
+A replacement is literal text, except for `$`:
+
+| In the replacement | Stands for |
+|---|---|
+| `$` and digits, as in `$1` or `$12` | the group with that number; `$0` is the whole match |
+| `${1}`, `${name}` | the group with that number or name |
+| `$$` | one `$` |
+
+The digits after a bare `$` are one number, as many as there are,
+so `$1x` is group 1 and then `x`, and `${1}0` is group 1 and then `0`.
+Any other `$` is an error, and so is a group the pattern does not have.
+Both are checked on every call, whether the text has a match or not,
+so a template whose replacement is wrong fails on its first record.
+A group that took no part in the match is empty text, and a backslash
+is literal.
+
+`regex.escape` puts a backslash before each of `\ . + * ? ( ) | [ ] { } ^ $`
+and leaves every other character as it is, so the pattern it gives
+matches the text and nothing else.
+
+A pattern goes through three readers: KDL, then Starlark, then the
+pattern syntax. Starlark refuses an escape it does not know, so `'\d'`
+does not compile ([Literals](#literals)). Write a pattern as a raw
+Starlark string, and the expression as a raw KDL string, so that
+neither reader touches a backslash:
+
+```kdl
+field expr=#"regex.replace(r'\s+', name, ' ')"# width=200 height=12
+```
+
+In an ordinary KDL string every backslash is doubled:
+`expr="regex.replace(r'\\s+', name, ' ')"`.
+
+### Patterns
+
+The syntax is RE2's, the one Go's `regexp` reads, with the refusals
+below. A pattern is checked when its function runs, as a date format
+in an expression is, and a refused one is an error that names the
+function, the pattern, and where in it the trouble starts.
+
+| Construct | Matches |
+|---|---|
+| any character but `\ . + * ? ( ) \| [ { ^ $` | itself |
+| `\` and an ASCII character that is not a letter or a digit | that character |
+| `\a` `\f` `\t` `\n` `\r` `\v` | bell, form feed, tab, newline, carriage return, vertical tab |
+| `\x` and two hex digits, `\x{` hex digits `}` | the character with that code point |
+| `.` | any character but a newline; with the `s` flag, any character |
+| `[...]`, `[^...]` | a class, and its complement |
+| `\d` `\D` | an ASCII digit, and anything else |
+| `\s` `\S` | tab, newline, form feed, carriage return, or space, and anything else |
+| `\w` `\W` | an ASCII letter, digit, or underscore, and anything else |
+| `\p{..}` `\P{..}` | a character in a Unicode general category, such as `L`, `Lu`, `LC`, or `Cn`, and anything else; `C` holds `Cn`, the unassigned code points, `Any` is every character, and a `^` before the name complements it, so `\p{^L}` is `\P{L}` |
+| `^` `$` | the start and the end of the text; with the `m` flag, of a line |
+| `\A` `\z` | the start and the end of the text, whatever the flags |
+| `\b` `\B` | an ASCII word boundary, and anything else |
+| `(...)` | a group |
+| `(?P<name>...)`, `(?<name>...)` | a named group; the name is ASCII letters, digits, and underscores, and does not start with a digit |
+| `(?:...)` | a group that captures nothing |
+| `(?flags)`, `(?flags:...)` | flags from `i`, `m`, and `s` to turn on, then optionally `-` and flags to turn off |
+| `*` `+` `?` `{n}` `{n,}` `{n,m}` | repetition, longest first |
+| any of those followed by `?` | repetition, shortest first |
+| `a\|b` | either; the first that leads to a match wins |
+
+Inside a class go single characters, ranges such as `a-z`, the escapes
+above, and `\d`, `\s`, `\w`, `\p{..}`, and their complements. A `]`
+first in the class is literal, a `-` is literal first, last, or escaped,
+and a `[` must be escaped. There are no set operations: `[a&&b]` is
+`a`, `&`, or `b`.
+
+A flag group with no `:` holds to the end of the group it is in,
+across a `|`. So in `(a(?i)b|c)d`, the `b` and the `c` ignore case
+and the `d` does not.
+
+Python's `re` and Go's `regexp` read some patterns two ways.
+The dialect fixes one meaning for each:
+
+- `$` is the end of the text, and with `m` the end of a line.
+  `regex.test(r'a$', 'a\n')` is false.
+- Only a newline ends a line, for `.` and for `m`.
+- `\d`, `\s`, `\w`, and `\b` are ASCII. `\w` does not match `Š`,
+  `\d` does not match `٣`, and `\s` matches neither a vertical tab
+  nor a no-break space. For letters beyond ASCII, write `\p{L}`,
+  or `[\p{L}\d_]` for a word character. There is no boundary
+  by Unicode: `\b` falls between `a` and `š`, since `š` is not
+  an ASCII word character.
+- `i` folds case by Unicode's simple case folding, one character
+  to one. `(?i)k` matches the Kelvin sign and `(?i)s` matches `ſ`,
+  but `(?i)i` does not match the dotless `ı`, and `(?i)ss` does not
+  match `ß`.
+- Under `i`, each item of a class is folded before anything is
+  complemented. `(?i)[^k]` matches neither `K` nor the Kelvin sign,
+  and `(?i)\W` does not match `k`.
+
+Which characters are in `\p{L}`, and which fold together, is the
+Unicode database's to say, and each engine reads the version
+it was built with, as for [quoted strings](#quoted-strings).
+
+A pattern may not hold:
+
+- a backreference, `\1` or `(?P=name)`, lookahead or lookbehind,
+  an atomic group, possessive repetition such as `a*+`, a conditional,
+  or a comment, `(?#...)`;
+- the flags `x`, `a`, `L`, `u`, or `U`, or a flag group with no flag,
+  `(?)`;
+- `\Q...\E`, for which `regex.escape` gives the pattern;
+- a POSIX class such as `[[:alpha:]]`, or any other `[` inside a class
+  that is not escaped;
+- `\pL` without braces, which is written `\p{L}`, or any name
+  but a category's short name and `Any`: a script, `\p{Greek}`,
+  a long name, `\p{Letter}`, a short name in another case, `\p{lu}`,
+  `\p{ASCII}`, or `\p{Assigned}`;
+- `\u`, `\U`, or `\N{...}`, for which `\x{...}` is the spelling,
+  an octal escape such as `\101` or `\0`, or `\Z`, which is written `\z`;
+- `\G`, `\C`, `\e`, or a backslash before any other letter or digit
+  the table does not list, or before a character beyond ASCII;
+- a `{` that does not begin a count, as in `a{,3}`, for which `\{`
+  is a literal brace;
+- a range that starts or ends at a class, as in `[\d-z]`,
+  or a `-` inside a class that is not first or last;
+- two groups with one name;
+- a repetition right after a flag group, as in `a(?i)+`;
+- a part that can match empty text, under a repetition that may
+  repeat it more than once, as in `(a*)+`, `(?:\d*|[a-z])+`,
+  `(a?){2}`, or `\b+`. Python's `re` ends such a loop at the first
+  turn that matches empty and Go's `regexp` does not, so the two would
+  match different text. Write the part so that it needs a character,
+  as `(?:\d+|[a-z])+` or `[\da-z]+`. A `?` or a `{0,1}` may still
+  follow such a part;
+- a count above 1000, or counts along nested repetitions whose product
+  is above 1000, where a range counts its upper bound, `{n,}` counts `n`,
+  and `*`, `+`, and `?` do not count, so `(a{10}){100}` is taken and
+  `(a{10}){101}` is not;
+- groups nested more than 100 deep;
+- a `\x` that names a surrogate or a code point above 10FFFF.
+
+How long a match takes is each engine's own. Go's `regexp` takes time
+in proportion to the text. Python's `re` backtracks, so in an engine
+built on it a pattern that repeats a repetition of the same text,
+such as `(a+)+$`, takes time that doubles with each character of a text
+it does not match: close to a second at 24 characters. Write such
+a pattern without the nesting, as `a+$`.
 
 ### `format`
 
 See [Formatting](#formatting).
+
+### Application modules
+
+> **Not in this engine's library yet.** A Go program cannot give
+> a load modules of its own yet, so a template built here sees none.
+> What follows is what a template sees of one in
+> [s-reports](https://github.com/a1s/sr.py), the Python implementation.
+
+A program that loads a template through the library may give the load
+modules of its own, as [template.md](template.md#modules-from-the-library)
+describes. Each is a value of type `module`, as `math` is, and its members
+are the program's functions and constants. With a module `units` whose
+`convert` is a function and whose `KINDS` is `("length", "mass")`:
+
+| Expression | Result |
+|---|---|
+| `units.convert(weight, "lb")` | what the function returned, converted |
+| `units.KINDS` | `["length", "mass"]`, a list |
+| `type(units)` | `"module"` |
+| `type(units.convert)` | `"builtin_function_or_method"` |
+| `str(units.convert)` | `"<built-in function convert>"` |
+| `dir(units)` | `["KINDS", "convert"]` |
+| `units.missing` | error: `units has no member 'missing'` |
+
+A call that does not fit is said as for a lambda
+([Calling a function](#calling-a-function)), with the member's name
+where a lambda's message says `lambda`:
+`function convert missing 1 argument (unit)`. A function that takes
+a parameter a lambda cannot have, such as `*args`, gives Python's
+own message after the function's name. An error the function raises
+names it too: `units.convert: KeyError: 'oz'`. A function of a module
+may be entered again, since the rule against it is about a `lambda`.
+
+**A function sees only its arguments.** It does not see `PAGE_NUMBER`,
+`THIS`, a parameter, a variable, a record's field, or another module
+unless the expression passes it. The names an expression reads
+are then the ones the engine can see, which is what reusing a group's
+key and deferring a field with `evaltime` depend on. A module passed
+as an argument arrives as the engine's module value.
+
+**A result is converted as it returns,** as a record's value from
+the library is: a `decimal.Decimal` becomes an exact decimal,
+a `datetime` a time, a mapping or an object a record, and a tuple a list.
+A result with no counterpart is an error naming the function:
+`result of units.convert: want a value a record can hold, got set`.
+
+A template that uses a module its load was not given fails where
+the expression is evaluated, with `undefined: units`, as it would
+for any unknown name. A `parameter` or a `variable` named like
+a module is refused when the template loads, since the module would
+hide it, and so is a group whose `_COUNT` or `_PAGE_NUMBER` name
+is a module's. A group's own name is not one an expression reads,
+so a group may be named like a module. A record field with a module's name
+is shadowed, as one named `math` is, and stays reachable as `THIS.units`.
 
 ## Strings
 
@@ -856,7 +1191,7 @@ distinguishable from no total at all.
 
 The guard is not an edge case. A page header and footer are
 [measured when the frame begins](layout.md#headerfooter-reservation),
-which on the first page is before any record has been consumed, so
+which on the first page is before any record has been folded in, so
 a footer that prints a running total reaches an empty accumulator
 every time. Both reference templates need it.
 
@@ -893,6 +1228,8 @@ or that one record's fold and nothing before it.
 `iter="detail"` skips them, `iter="item"` counts them.
 
 `init`, if given, is evaluated at each reset and folded in as the first value.
+At a reset before the record loop, the start of the report included,
+it reads the first record [ahead](layout.md#before-the-first-record).
 
 The start of the report is every variable's first reset, whatever its
 scope: each is seeded from `init` before the first band is built, the
@@ -909,7 +1246,8 @@ when it does.
 
 Within one record, the order is:
 
-1. `THIS` and `ITEM_NUMBER` advance to the new record.
+1. `THIS` and `ITEM_NUMBER` advance to the new record, which for the first
+   record they [hold already](layout.md#before-the-first-record).
 2. Group expressions are evaluated outermost-first; the first that changed
    determines the break level, and all groups nested inside it also break.
 3. For each breaking group, innermost-first: its `summary` prints, using
@@ -927,12 +1265,14 @@ values of the records before it and not its own.
 A detail section that turns out not to fit and is deferred to the next frame has
 its variable fold rolled back and reapplied after the eject, so a value is never
 counted twice. A group `title` that moves to the next frame takes its group's
-iteration with it in the same way; see [rollback](layout.md#rollback).
+iteration with it in the same way, and where no title prints, the first band
+of the group's run does; see [rollback](layout.md#rollback).
 
 ### The report boundary
 
 `iter="report"` fires once, before the `title` band is built, so a report-scoped
-value seeded by `init` is available to the title.
+value seeded by `init` is available to the title. Its `expr` reads the first
+record [ahead](layout.md#before-the-first-record), as the title does.
 
 At the other end the order is: the last record's detail is committed, every
 remaining group summary is built innermost-first, the report's `summary` band
@@ -995,6 +1335,11 @@ def _e(amount, qty, rate):
 Per evaluation the engine calls it with just the values that expression needs, so
 cost does not scale with the number of columns in the data. Throughput is roughly
 0.26 µs per evaluation on one core.
+
+Every one of those values is looked up before the call, so `and`, `or`,
+and `if` cannot keep a name from being looked up: a guard for
+a record field that may be missing reads the field through `THIS`, as
+[before the first record](layout.md#before-the-first-record) shows.
 
 Starlark resolves names at compile time, so every name an expression can reference
 must be known before compilation. That is what the

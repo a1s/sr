@@ -23,6 +23,7 @@ and paginated are in [layout.md](layout.md). Expressions are specified in
   - [`records`](#records)
   - [Data input](#data-input)
   - [Records from the library](#records-from-the-library)
+  - [Modules from the library](#modules-from-the-library)
   - [`variable`](#variable)
   - [`font`](#font)
   - [`data`](#data)
@@ -568,7 +569,9 @@ Root node.
 | `basedir` | string | template's directory |
 
 `basedir` is the base for resolving relative paths in `image file=`,
-`font file=`, and `subreport template=`.
+`font file=`, and `subreport template=`.  None of those paths,
+nor `basedir` itself, may hold a NUL character, which no file system
+allows. One that does is an error when the template is read.
 
 Children: `accept*`, `parameter*`, `records?`, `variable*`, `font*`, `data*`,
 `layout` (exactly one).
@@ -610,7 +613,7 @@ parameter "period_end"   type="date"
 parameter "min_amount"   type="decimal" default="0.00"
 parameter "title_suffix" default="draft"
 parameter "as_of"        type="datetime" defaultexpr="BUILD_TIME"
-parameter "due"          type="date" format="02.01.2006" default="31.12.2005"
+parameter "due"          type="date" format="%d.%m.%Y" default="31.12.2005"
 ```
 
 | | Type | Default |
@@ -619,7 +622,7 @@ parameter "due"          type="date" format="02.01.2006" default="31.12.2005"
 | `type` | `string` `int` `decimal` `float` `bool` `datetime` `date` `object` `list` | `string` |
 | `default` | text, parsed per `type` | — |
 | `defaultexpr` | expression | — |
-| `format` | string, for parsing `datetime` / `date` | RFC 3339 |
+| `format` | string, a [date format](expressions.md#date-formats) that reads `datetime` / `date` text | RFC 3339 |
 | `prompt` | boolean | `#false` |
 
 `type` gives the parameter's value type. Inside expressions the value has
@@ -640,8 +643,9 @@ the engine ignores it.
 
 #### Parameter values as text
 
-A parameter value arriving as text — from `--param NAME=VALUE`, or from
-`default` — is parsed according to `type`:
+A parameter value arriving as text is parsed according to `type`,
+whether it comes from `--param NAME=VALUE`, from `default`,
+or as a `str` from [the library](#parameter-values-from-the-library):
 
 | `type` | Accepted text |
 |---|---|
@@ -651,11 +655,17 @@ A parameter value arriving as text — from `--param NAME=VALUE`, or from
 | `float` | as `decimal`, plus exponent notation, `inf`, `nan` |
 | `bool` | `true` `false` `1` `0`, case-insensitive |
 | `date` | RFC 3339 date, `2005-01-01`, or `format` if given |
-| `datetime` | RFC 3339 timestamp, `2005-05-24T22:53:30Z`, or `format` if given |
+| `datetime` | RFC 3339 timestamp, `2005-05-24T22:53:30Z`, the offset optional, or `format` if given |
 | `object` | a JSON object |
 | `list` | a JSON array |
 
 `date` yields a time value with zero time of day.
+
+A `datetime` that leaves the offset off, as `2005-05-24T22:53:30`,
+is in UTC, so that the zone of the machine that runs the build decides
+nothing. Text read by a `format` is read by its directives,
+and a format that names no zone reads a time in UTC as well.
+An empty `format` is none, and the text is RFC 3339.
 
 Each byte of the text that is not part of a valid UTF-8 sequence reads
 as U+FFFD, whatever the type, as it does everywhere a string is made;
@@ -667,6 +677,53 @@ the offending text.
 
 A `defaultexpr` result, and a subreport [`arg`](#arg) value, must match the
 declared `type`; a mismatch is an error naming the parameter.
+
+#### Parameter values from the library
+
+> **Not in this engine's library yet.** This section describes the
+> library of [s-reports](https://github.com/a1s/sr.py), the Python
+> implementation. Here `WithTextParam` gives a value as text, parsed
+> as above, and `WithParam` gives a value that must already have
+> the declared type.
+
+A program that builds through `sr.api` gives the values in `Options.params`,
+by name. A `str` there is text, and is parsed as a `--param` value is,
+by `format` where the parameter has one. Any other value is the program's own,
+and is read by the declared `type` as the value of a declared
+[record member](#records-from-the-library) is. The Python types in that
+section's table become the same values here, and the same coercion follows.
+So a `date` parameter takes a `datetime.date` or a `datetime.datetime`,
+a `decimal` parameter a `decimal.Decimal`, an `object` parameter a mapping
+or another object with fields, and a `list` parameter a list or a tuple,
+and no text is written for any of them:
+
+```python
+from datetime import date
+from decimal import Decimal
+
+from sr.api import Options
+
+Options(params={"due": date(2026, 1, 2), "min_amount": Decimal("10.00")})
+```
+
+A `datetime.date` or a `datetime.datetime` is read without `format`.
+It becomes a time, as it does in a record member: a `datetime.date`
+is the start of its day in UTC. A `date` parameter then takes the start
+of that time's day, in the time's own offset, so a `datetime` of
+2 January, 23:30 at +02:00 is 2 January, 00:00 at +02:00.
+A program then needs no format to supply a date, and a template may write
+its `default` in a local format without breaking a build that gives
+the parameter a `date`. Any other value is written as text first,
+as it is in a record member, so a number in a `date` or `datetime` parameter
+is read by `format`: with `format="%Y%m%d"`, `20260102` is 2 January 2026,
+and with no `format` it is an error.
+
+No parameter is `None`, and neither is an `enum.Enum` member whose value
+is `None`. A record member may be `nullable`, but a parameter cannot,
+and leaving the name out is how a caller takes the default. No parameter
+is a `datetime.timedelta` either, since no parameter type is a duration.
+A value that will not read as the declared type is an error naming
+the parameter, as text that does not parse is.
 
 ### `records`
 
@@ -690,10 +747,12 @@ Each `member` node:
 | *(arg 1)* | string, the member name | required |
 | `type` | `string` `int` `decimal` `float` `bool` `datetime` `date` `object` `list` | `string` |
 | `nullable` | boolean | `#false` |
-| `format` | string, for parsing `datetime` / `date` | RFC 3339 |
+| `format` | string, a [date format](expressions.md#date-formats) that reads `datetime` / `date` | RFC 3339 |
 
 Declared members are coerced once, at load, and are the names expressions may
-reference as bare identifiers.
+reference as bare identifiers. A JSON string in a `date` or `datetime` member
+is read as that type's [text](#parameter-values-as-text) is, by the member's
+`format` where it has one, so a `datetime` may leave the offset off here too.
 
 A member present in the data but not declared is not an error — data often carries
 members a report does not use. It is not reachable as a bare name, but remains
@@ -763,8 +822,9 @@ values the engine computes with:
 
 A `time.Time` keeps its location, and a member declared `date` takes the
 start of that day in it, so a zone the program chose is the zone the
-report reads. Text with no offset is read in UTC, as it is in JSON, so
-that the zone of the machine that runs the build decides nothing.
+report reads. [Text with no offset](#parameter-values-as-text) is read
+in UTC, as it is in JSON, so that the zone of the machine that runs
+the build decides nothing.
 
 A declared member is then coerced as the elements of a subreport's data
 are, since its value is one the program computed rather than text. A
@@ -774,6 +834,118 @@ member, and a slice in a `list` member. An undeclared member keeps the
 type it arrived with, which JSON could not have given it: a decimal stays
 exact, and a time stays a time. An expression reads such a member as
 `THIS["name"]`.
+
+### Modules from the library
+
+> **Not in this engine's library yet.** This section describes the
+> library of [s-reports](https://github.com/a1s/sr.py), the Python
+> implementation. A Go program cannot give a load modules of its own
+> yet, so a template built here sees none.
+
+A program that loads a template through the library may give the load
+modules of its own. Every expression of the template can then call
+their functions and read their constants, as it does `math`'s:
+
+```python
+import decimal
+
+from sr.api import build_records
+from sr.template import Options, load
+
+FACTORS = {"lb": decimal.Decimal("2.20462262")}
+
+
+def convert(amount, unit):
+    """Return a weight in kilograms in another unit."""
+    return amount.value * FACTORS[unit]
+
+
+modules = {"units": {"convert": convert, "KINDS": ("length", "mass")}}
+loaded = load("shipment.kdl", Options(modules=modules))
+result = build_records(loaded, rows)
+```
+
+```kdl
+field expr="units.convert(weight, 'lb')" format="%.2f"
+```
+
+`Options.modules` maps each module's name to its members by name,
+and a member is a function or a constant. `load`, `load_text`,
+and `read` take the modules, and they reach every template the load
+reads, including the ones a [`subreport template=`](#subreport)
+pulls in. `sr.api.build` and `build_records` load a template given
+as a path without modules, so a program that has some loads
+the template first and builds what the load returned.
+What a template sees of a module is
+[expressions.md](expressions.md#application-modules).
+
+**Names.** A module's name is an identifier that is not a Python
+keyword, does not begin with `_`, and is not a name every expression
+has already, such as `math`, `len`, or `PAGE_NUMBER`. A member's name
+is an identifier that is not a keyword. A name that breaks a rule is
+a `ValueError` from the load, and a name that is not a string,
+or a module that is not a mapping, is a `TypeError`. Either is raised
+before any file is read, since the mistake is the program's rather
+than the template's. A `parameter` or `variable` named like a module,
+or a group whose `_COUNT` or `_PAGE_NUMBER` name is a module's,
+is a [validation](#validation) error instead, since that one names
+the declaration in the template.
+
+**Constants** are converted when the template loads, as
+a [record's values](#records-from-the-library) are: a tuple becomes
+a list, and a `decimal.Decimal` an exact decimal. One with no
+counterpart, such as a set, is a `TypeError` from the load.
+Every build of the loaded template reads what the constant became,
+and changing the mapping after the load changes nothing.
+
+**Functions** are called with the arguments as the engine holds them,
+not converted to Python's types: an exact decimal is `sr.expr.Decimal`,
+whose `value` is a `decimal.Decimal`, a time is `sr.expr.Time`,
+a record is `sr.expr.Record`, and a module is `sr.expr.Namespace`.
+A lambda the template passes may be called. A function gets only
+the arguments the expression passes, and no other name the
+expression could read. For the engine's own rules, `sr.expr`
+exports `truthy`, `format_value`, `apply_format`, and `type_name`.
+
+What a function returns is converted as a record's values are,
+including what is inside the engine's own records and lists.
+A function, a builtin, a module, a set, or bytes that the template
+passed the function comes back as it was. A dict becomes a record,
+as it does in a record's values, even one the template passed,
+and so does a tuple become a list, except as a set's element
+or a dict's key, where it stays a tuple, since a list could not be one.
+A result with no counterpart is an error that names the function,
+and so is an exception the function raises. Either stops the build
+with an error naming the node, the property, and the record,
+as for any expression that fails.
+
+**A function must answer the same for the same arguments,
+for the length of a build.** The engine cannot check this,
+and it depends on it. A band is measured once when it fits,
+and more than once when an eject intervenes or a group keeps rows
+together ([Cost](layout.md#cost)), and a band measured again may use
+what was found the first time rather than evaluate anything. A group's
+key may be evaluated ahead of its record, to look ahead, and a field
+with `evaltime` runs when its scope ends, not in the order of the records.
+So a function may be called any number of times, including none,
+and in any order. It must not read a clock, since `BUILD_TIME` is
+the [one clock](expressions.md#determinism) a template has. It must
+not count its calls or keep state between them. A lookup in a database
+is safe only if the data do not change while the build runs: the safe
+way is to read what the build needs first and look it up in memory.
+Two builds of one loaded template call the functions again, and those
+may answer differently in the second build.
+
+**The template is not trusted with the program's code.** It can call
+a function and read a constant, and nothing else: a function has no
+attribute an expression can reach, and a result is converted before
+the expression sees it, so no object of the program's enters it.
+The function runs as ordinary Python with the program's rights,
+and it should treat its arguments as input that a template's author
+chose.
+
+The command line gives a load no modules, since it would have to import
+the program's code from a flag.
 
 ### `variable`
 
@@ -1747,7 +1919,8 @@ A `font` node naming a `typeface` is resolved by trying, in order:
 1. An explicit `file` or `data` on the `font` node. If either is present,
    resolution ends there and failure is an error.
 2. [Host enumeration](#host-enumeration): every font the machine has,
-   matched by family and style.
+   matched by family and style, or the files a program
+   [registered](#registered-typefaces) for the family.
 3. The [**family alias** table](#the-family-alias-table),
    each alias then looked for by step 2.
 4. A last-resort [substitute](#the-substitute-face).
@@ -1764,6 +1937,35 @@ the chain produced them — see [printout.md](printout.md#fonts). A font the tem
 named with `file=` is recorded relative to the printout, so it travels with it;
 one the engine found on the host is recorded as it was opened. Under strict mode
 only the first case can arise.
+
+**Opened faces may be kept between builds.** Opening a face decodes
+its character map and advances, which is most of what resolving
+a `font` node costs. A process may keep the faces it opened and
+hand one to a later build that asks for the same face, provided
+it is the face opening the file now would give.
+
+s-reports, the Python implementation, keeps a face with the bytes
+it was built from, under the path its file was opened by, spelled
+as the template, the program, or the host spelled it, or under the name
+of its `data` node. The spelling is part of the key because the printout
+records it. A build still reads every font file it uses, and takes
+a kept face only where it read the same bytes from the same place.
+Reading a file costs a small part of what opening a face of it does,
+and it leaves no change unseen: a font rewritten in place with its
+times and size kept, which the [host table](#host-enumeration)
+check cannot see, reads as other bytes. `font` nodes that name
+one face at different sizes share it, since the size is not part
+of the face.
+
+What is kept is bounded: at most sixteen faces, from at most 64 MB
+of font files, the file used least recently going first. A font file
+larger than 64 MB is not kept, and the files kept before it stay.
+Only a face a build asked for is kept, not the other faces of its
+collection, and a face that will not open is not kept. A library caller
+releases the kept faces with `sr.api.forget_opened_faces()`.
+
+This engine opens the faces each build needs and keeps none between
+builds, so the question does not arise here.
 
 ### The family alias table
 
@@ -1852,7 +2054,7 @@ exists, and a walk that followed one would not come back.
 **A lookup relaxes the style, never the family.** A `font` node declaring
 a style the family has not got is not a miss. The table is tried for the
 declared style, and then for a style with less in it, stopping at the first
-face found:
+face found that opens:
 
 1. the declared boldness and slant,
 2. the declared boldness, upright,
@@ -1912,17 +2114,20 @@ No rule here recovers a weight the format cannot express: `bold` is a boolean,
 so a family offering `Semibold`, `Bold` and `Black` is matched on the bit,
 not on which of them is *most* bold.
 
-**Two faces can claim one key.** The first found wins, scanning the sources in the
-order tabulated above and files within a directory in Unicode order by name. The
-loser is recorded as an enumeration diagnostic. This is not rare — a font installed
-in two directories, or an ornament face declaring its parent's family, will do it.
+**Two faces can claim one key.** The first found wins, scanning the sources
+in the order tabulated above and files within a directory in Unicode order
+by name. The loser is recorded as an enumeration diagnostic, and is used
+only where the first will not open. This is not rare — a font installed
+in two directories, or an ornament face declaring its parent's family,
+will do it.
 
 **Nothing is dropped silently.** A file the engine cannot use is one of two cases:
 
 - A format it does not support — Type 1, Multiple Master, a datafork font,
   a bitmap face — is **classified and skipped**, recorded as an enumeration
   diagnostic.
-- A file that presents itself as sfnt and then fails to parse is a **warning**.
+- A file that presents itself as sfnt and then fails to parse is a **warning**,
+  from the enumeration or from a build that opens the face.
 
 One unsupported format is not visible in the first bytes: a [bitmap-only
 sfnt](#font), which is an ordinary sfnt carrying `bhed` where a face
@@ -1935,9 +2140,9 @@ Neither is decided from the filename extension. Filtering on `.ttf`/`.ttc`/`.otf
 would satisfy this rule by accident while hiding real faces, which is the defect
 it exists to prevent.
 
-**The table may be kept between builds.** Building it parses every face
-the machine has, which takes seconds, and its answer changes only when a font
-file does. A process that builds one report after another may keep the table
+**The table may be kept between builds.** Building it reads every face
+the machine has, and its answer changes only when a font file does.
+A process that builds one report after another may keep the table
 and enumerate once, provided what it hands out is the table enumeration would
 build now.
 
@@ -1965,6 +2170,74 @@ in the printout would attach a permanent, unfixable warning to every report
 and teach the reader to ignore the list that also carries missing glyphs
 and overflow. A file that *would* have answered a lookup and could not
 be read is a different matter, and is a warning.
+
+### Registered typefaces
+
+> **Not in this engine's library yet.** This section describes the
+> library of [s-reports](https://github.com/a1s/sr.py), the Python
+> implementation. A Go program cannot register a typeface yet, so
+> step 2 looks at the host alone.
+
+A program that builds many documents can name the files of a typeface
+before it builds, and spare every build the look at the host
+that step 2 otherwise takes:
+
+```python
+from sr.api import register_typeface
+
+register_typeface("Corporate Sans", "fonts/CorporateSans-Regular.ttf")
+register_typeface("Corporate Sans", "fonts/CorporateSans-Bold.ttf")
+```
+
+**A registered family is looked up among its registered faces,
+and the host is not consulted for it.** That holds wherever the chain
+would look the family up on the host: as the `typeface` at step 2,
+and as an alias at step 3. The lookup is otherwise the one
+[host enumeration](#host-enumeration) describes. The name is matched
+whole with case folded, and the style relaxes in the same order,
+but only within the registered faces. A family registered in regular
+alone sets a bold `font` node in its regular face, as a machine holding
+only that face would. A family registered in bold alone has nothing
+a regular node relaxes to, and that lookup is a miss: the host's
+regular face is not taken in its place. The faces a program registers
+for a family are the whole of that family, on any machine.
+
+**The printout records a registered face as one found on the host.**
+`resolvedBy` is `host`, or `alias` at step 3, and `resolvedFile`
+is the absolute path, since the file is the program's and not
+the template's.
+
+**A face is registered under its own [style bits](#host-enumeration).**
+Each call names one file, so a typeface's four styles are four calls.
+A face registered for a style replaces the one an earlier call
+registered for it. A face's family name is not compared with
+the typeface, so a program may register Arial's files as `Helvetica`.
+The one exception is a collection, which may hold several families:
+where some of its faces are of the family named, only those are
+registered, and where none is, all of them are. Of two faces of one
+file that have one style, the first in the file is kept.
+
+**A file is refused when it is registered**, not when a build needs it.
+Registering reads the file and opens every face in it, and a file
+that will not read or a face that will not open is an error,
+with nothing of the file registered. A build opens the face again,
+and if it will not open by then, that is an error too, rather than
+a reason to look further. The program named that file, as a template
+names a `file`, and setting the text in another face would print
+what neither of them asked for.
+
+Registrations last for the life of the process, and a build reads
+the ones made before it began. `sr.api.forget_typefaces()` drops them.
+
+The alias table is still consulted after the host. A template asking
+for `Helvetica` where the program registered Arial looks `Helvetica`
+up on the host first, because a machine that has it must win.
+A program that means to skip the host registers the names
+its templates use.
+
+[Strict mode](#font-resolution) is not changed. A registered typeface
+is still a `typeface`, and its file is the program's choice rather than
+the template's, so a strict build refuses it as it would any other.
 
 ### The substitute face
 
@@ -2033,6 +2306,9 @@ Validation runs once, at load, before any data is read. It checks:
   since resolution puts those first and the declaration would be unreachable.
   For a `group` the derived names count too: a group may not be called `PAGE`
   or `DATA`, because `PAGE_COUNT` and `DATA_COUNT` already exist.
+  The [application modules](#modules-from-the-library) the load was given
+  count as well: a `parameter` or `variable` may not be named like one,
+  and a group may not derive the name of one.
 - Every `style font=` names a defined `font`.
 - Every `itergrp` / `resetgrp` names a defined `group`, and every `evaltime` names
   `report`, `page`, `column`, or a defined group.
@@ -2073,10 +2349,13 @@ Validation runs once, at load, before any data is read. It checks:
   one of `expr` / `content`.
 - At most one of `default` / `defaultexpr` on a `parameter`, and any `default`
   parses as its declared `type`.
-- `format` on a `parameter` or a `member` — where it is a date parsing layout —
-  appears only when that node's type is `date` or `datetime`. `format` on a `field`
-  or a `barcode` is a different property, a `%` format specification, and carries
-  no such restriction; see [Formatting](expressions.md#formatting).
+- `format` on a `parameter` or a `member`, where it is a
+  [date format](expressions.md#date-formats), appears only when that node's
+  type is `date` or `datetime`, and can read a date: every directive in it
+  is one the table lists, none appears twice, and no `%` ends it.
+  `format` on a `field` or a `barcode` is a different property,
+  a `%` format specification, and carries no such restriction;
+  see [Formatting](expressions.md#formatting).
 - Every `arg` names a `parameter` of the subreport it belongs to, once.
 - Every deferred `stretch` field and every deferred `barcode` has a placeholder.
 - Every `parameter` a subreport's layout requires has an `arg` or a default.
@@ -2084,8 +2363,11 @@ Validation runs once, at load, before any data is read. It checks:
   on a `title` without `swapheader` or on a `summary` without `swapfooter`,
   and does not combine `inline` with `ownpageno`.
 - An `inline` subreport's layout defines no `header`, no `footer`, no `swapheader`
-  title and no `swapfooter` summary, and runs at the page size of the report that
-  invokes it.
+  title and no `swapfooter` summary, and runs at the page size of the report
+  that invokes it. Each of the band rules is wrong only because that report
+  runs the layout inline. So where the layout is a `template=` file, the error
+  is reported at the `subreport` node's `template`, and names the band
+  and the file it is in.
 - No `subreport template=` chain reaches the template it started from.
 - Every `subreport embedded=` names a layout in scope where it is written, and
   no two embedded layouts in one scope chain share a name.
