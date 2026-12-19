@@ -2,6 +2,7 @@
 
 ## [0.3.0] - 2026-12-19
 
+- Adopt latest documentation and validation templates from the Python project.
 - Update dependencies.
 
 ## [0.2.0] - 2026-11-08

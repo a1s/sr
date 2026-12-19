@@ -29,6 +29,7 @@ side of this one.
   - [`outline`](#outline)
   - [`xref`](#xref)
 - [Invariants](#invariants)
+- [Joining printouts](#joining-printouts)
 - [Example](#example)
 
 ## Encoding
@@ -212,7 +213,7 @@ Making the printout's own directory self-contained is a separate, deliberate act
     "author": "als"
   },
   "built": "2026-08-04T09:12:44Z",
-  "engine": "sr 0.1.0",
+  "engine": "sr 1.2.3",
   "strictFonts": false,
   "pages": 37,
   "groupRuns": { "customer": 599 },
@@ -249,17 +250,21 @@ with the expression language's `==`.
 
 `record` is absent from a warning that no record produced, which is every
 warning raised at load: an `unknown` is found while the template is read
-and before any data is. A warning about a property carries a `prop` key
-naming it, and one about a node does not.
+and before any data is. So is one raised before the record loop has reached
+a record, in the `title` or a first page's header among others, although
+`THIS` [reads the first record](layout.md#before-the-first-record) there.
+A warning about a property carries a `prop` key naming it, and one about
+a node does not.
 
 **Warnings appear in the order the build raised them**, which for a load
 diagnostic is document order and for anything raised while pages are being
 made is the order they were made in. A `glyph` warning is raised once per font
 and character, at the first element set in that font that needed the character,
-and that first use is what fixes its place in the array. The array mixes kinds,
-so build order is the only order all four have in common; sorting the `glyph`
-ones among themselves would tell a reader nothing the `node` field does not
-already say, and would put them out of step with the rest.
+and that first use is what fixes its place in the array and the `record` it
+carries. The array mixes kinds, so build order is the only order all four
+have in common; sorting the `glyph` ones among themselves would tell a reader
+nothing the `node` field does not already say, and would put them out of step
+with the rest.
 
 ### The `engine` field
 
@@ -352,13 +357,16 @@ of the [resolution chain](template.md#font-resolution) that produced it:
 | | |
 |---|---|
 | `explicit` | the template named a `file` or `data` |
-| `host` | [enumeration](template.md#host-enumeration) of the machine's fonts |
+| `host` | [enumeration](template.md#host-enumeration) of the machine's fonts, or a file a program [registered](template.md#registered-typefaces) for the typeface |
 | `alias` | the family-alias table, then found on the host under the aliased name |
 | `substitute` | the [last resort](template.md#the-substitute-face) — text may overflow, or overlap |
 
 `host` covers every way a face was found on the machine — the Windows registry,
 fontconfig, a directory scan — because nothing observable follows from which
 of them produced it, and `resolvedFile` already says what was opened.
+A file a program registered is one more of those ways. It is recorded
+as `host`, or as `alias` where it was registered for an alias,
+and its `resolvedFile` is absolute, as for any face from the host.
 
 `resolvedFile` follows the [path rule](#paths): relative to the printout when
 `resolvedBy` is `explicit`, because then the template named the file, and absolute
@@ -481,7 +489,7 @@ of the keys only — which name each blob holds is still document order, as abov
 | Field | Meaning |
 |---|---|
 | `kind` | Always `"page"`. |
-| `number` | 1-based page number as printed. Not necessarily the line's ordinal — a subreport with `ownpageno` restarts numbering. |
+| `number` | 1-based page number as printed. Not necessarily the line's ordinal — a subreport with `ownpageno` restarts numbering. In a [joined printout](#joining-printouts) it is the line's ordinal, and no longer the number a part printed on the page. |
 | `width`, `height` | Optional. Present only when they differ from the header's `page` defaults. |
 | `leftMargin`, `rightMargin`, `topMargin`, `bottomMargin` | Optional, and independently so. Present only where they differ from the header's, which is why zero is written rather than omitted: a page flush to the paper edge under a header that insets is an override. |
 | `marks` | Array of [marks](#marks) in paint order. |
@@ -800,6 +808,79 @@ whichever engine wrote it.
 11. Every `image` mark carries exactly one of `data` and `file`.
 12. Every `barcode` mark carries an `ink` colour.
 
+## Joining printouts
+
+> **Not in this engine's library yet.** This section describes the
+> library of [s-reports](https://github.com/a1s/sr.py), the Python
+> implementation, which joins printouts with `sr.printout.join.join`.
+> The `printout` package here has no equivalent yet.
+
+A document printed from several templates is several printouts
+joined into one. Each printout is built on its own,
+and a library call, `sr.printout.join.join`, takes them in order
+and returns one printout. The joined printout is a printout like any other:
+it satisfies the [invariants](#invariants) where every part does,
+and a renderer draws it as one document.
+
+**The pages follow one another**, in the order the printouts are given,
+and are numbered anew from 1, whatever number a part gave them.
+A page whose geometry differs from the first printout's carries its own,
+as a [page line](#page-lines) that overrides the header does.
+
+**The header is the first printout's**, but for what it counts or collects:
+
+| Field | In the joined printout |
+|---|---|
+| `report`, `built`, `engine`, `page` | The first printout's. |
+| `strictFonts` | `true` only where every printout's is. |
+| `groupRuns`, `groupKeys` | Added up by group name. A key that two printouts both saw is counted by each, so a `groupRuns` value larger than its `groupKeys` value still means that some printout's input was not ordered by that group's key. |
+| `warnings` | Every printout's, one printout after another, but for a `glyph` warning about a font and character that an earlier printout's warning is about already: a `glyph` warning is still [raised once](#header-line) per font and character, and the first one stands. A warning's `record` is still a record of its own printout, and its `node` a path in that printout's template. |
+| `fonts`, `data` | Joined by the rules below. |
+
+**The first printout keeps every name it has.** A later one keeps each name
+that the joined printout does not hold for something else.
+The rest are renamed, and so is every field that names them.
+
+- A **font** that two printouts write the same, every field equal,
+  is one entry. A font that has the name of another and differs from it
+  is renamed. Two fonts of different names stay two entries,
+  however alike they resolve, as they do in one printout,
+  unless renaming one of them gives it the other's name, as below.
+- A **data** entry is shared on its content, as in one printout.
+  A later printout's entry whose content the joined printout holds
+  takes that entry's name. An entry of other content keeps its name
+  where it is free, and is renamed where it is taken.
+  Text and base64 bytes are different content, whatever they spell.
+- An **outline entry's name** is never shared. An xref goes to the first
+  entry of its name in the document, so a later printout's name
+  that an earlier printout gives an entry already is renamed,
+  and the later printout's xrefs still go to its own entries.
+
+A renamed entry takes the first of `-2`, `-3` and so on after its name
+that neither the joined printout nor the later printout holds:
+`logo.png` becomes `logo.png-2`. Unlike a [subreport's font](#fonts),
+a renamed entry steps around the later printout's own names too,
+so a name that collides with nothing is never renamed.
+For a font, the suffixed name may also be one the joined printout
+holds for the same entry, and then the two are one entry.
+That entry can be the later printout's own font of that name:
+where the first printout has `body` at 10 points and `body-2` at 12,
+and a later one has both at 12, the later one's two are one `body-2`.
+A later printout's names are taken in sorted order,
+its data entries before its fonts, since a font can name a data entry.
+
+The fields that name an entry are rewritten with it:
+
+| Entry | Named by |
+|---|---|
+| A font | A `text` mark's `font`, and the font a `glyph` warning names. |
+| A data entry | An `image` mark's `data`, and a font's `resolvedData`. |
+| An outline entry's name | An `outline` mark's `name`, and the `target` of an `xref` of type `outline`. |
+
+A mark inside an `xref` is rewritten as one on the page is.
+A `font` warning names the template's `font` node
+rather than an entry of the table, and is left as it is.
+
 ## Example
 
 A one-page printout with one font, a rule, and two detail rows.
@@ -817,7 +898,7 @@ sr build -t example/minimal/minimal.kdl \
 ```
 
 ```json
-{"sr":1,"kind":"header","report":{"name":"Minimal"},"built":"2026-08-04T09:12:44Z","engine":"sr 0.1.0","strictFonts":true,"pages":1,"page":{"width":595.276,"height":841.89,"leftMargin":42.52,"rightMargin":42.52,"topMargin":28.35,"bottomMargin":28.35},"fonts":[{"name":"body","size":9,"bold":false,"italic":false,"underline":false,"resolvedFile":"../fonts/Go-Regular.ttf","resolvedFace":"Go","resolvedBy":"explicit"}],"data":{}}
+{"sr":1,"kind":"header","report":{"name":"Minimal"},"built":"2026-08-04T09:12:44Z","engine":"sr 0.3.0","strictFonts":true,"pages":1,"page":{"width":595.276,"height":841.89,"leftMargin":42.52,"rightMargin":42.52,"topMargin":28.35,"bottomMargin":28.35},"fonts":[{"name":"body","size":9,"bold":false,"italic":false,"underline":false,"resolvedFile":"../fonts/Go-Regular.ttf","resolvedFace":"Go","resolvedBy":"explicit"}],"data":{}}
 {"kind":"page","number":1,"marks":[
   {"kind":"text","box":{"x":42.52,"y":28.35,"width":200,"height":10.8},"font":"body","color":"#000000","align":"left","leading":10.8,"lines":["Film title"]},
   {"kind":"line","box":{"x":42.52,"y":39.15,"width":510.236,"height":0},"width":0.5,"dash":"solid","color":"#000000","backslant":false},
