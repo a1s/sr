@@ -3,6 +3,10 @@
 ## [0.3.0] - 2026-12-19
 
 - Adopt latest documentation and validation templates from the Python project.
+- Use strftime directives for parsing datetimes as well as formatting.
+- Refuse datetime formats with wrong or missing strftime directives.
+- Use UTC for datetimes without timezone indication;
+  accept `location` argument to `time.parse_time`.
 - Update dependencies.
 
 ## [0.2.0] - 2026-11-08

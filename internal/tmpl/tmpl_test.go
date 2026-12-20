@@ -527,3 +527,76 @@ func TestBarcodeContrastBlamesTheRightProperty(test *testing.T) {
 		})
 	}
 }
+
+func TestADateIsReadAsText(test *testing.T) {
+	cases := []struct {
+		kind         ValueType
+		format, text string
+		want         string
+	}{
+		{TypeDate, "", "2005-05-24", "2005-05-24 00:00:00 +0000 UTC"},
+		// An offset is kept fixed, whatever the machine's own zone.
+		{TypeDate, "", "2005-05-24T22:53:30+03:00",
+			"2005-05-24 00:00:00 +0300 +0300"},
+		{TypeDate, "%d.%m.%Y", "24.05.2005",
+			"2005-05-24 00:00:00 +0000 UTC"},
+		{TypeDatetime, "", "2005-05-24T22:53:30Z",
+			"2005-05-24 22:53:30 +0000 UTC"},
+		// An RFC 3339 timestamp that leaves its offset off is in UTC.
+		{TypeDatetime, "", "2026-11-27T18:19:00",
+			"2026-11-27 18:19:00 +0000 UTC"},
+		{TypeDatetime, "", "2026-11-27T18:19:00.25",
+			"2026-11-27 18:19:00.25 +0000 UTC"},
+		{TypeDatetime, "%d.%m.%Y %H:%M", "24.05.2005 22:53",
+			"2005-05-24 22:53:00 +0000 UTC"},
+		{TypeDatetime, "%Y-%m-%d %H:%M %z", "2005-05-24 22:53 +0300",
+			"2005-05-24 22:53:00 +0300 +0300"},
+	}
+	for _, testCase := range cases {
+		got, err := testCase.kind.ParseScalar(testCase.text, testCase.format)
+		if err != nil {
+			test.Errorf("%s %q by %q: %v",
+				testCase.kind, testCase.text, testCase.format, err)
+			continue
+		}
+		if got.String() != testCase.want {
+			test.Errorf("%s %q by %q = %s, want %s", testCase.kind,
+				testCase.text, testCase.format, got, testCase.want)
+		}
+	}
+}
+
+func TestADateThatIsNotOneIsRefusedAsText(test *testing.T) {
+	cases := []struct {
+		kind         ValueType
+		format, text string
+		want         string
+	}{
+		{TypeDatetime, "", "2026-13-27T18:19:00", "month out of range"},
+		{TypeDatetime, "", "2026-11-27 18:19:00", "is not a datetime"},
+		{TypeDate, "%d.%m.%Y", "2005-05-24", "does not match '%d.%m.%Y'"},
+		{TypeDate, "02.01.2006", "24.05.2005", "no directive in '02.01.2006'"},
+	}
+	for _, testCase := range cases {
+		_, err := testCase.kind.ParseScalar(testCase.text, testCase.format)
+		if err == nil || !strings.Contains(err.Error(), testCase.want) {
+			test.Errorf("%s %q by %q: want %q, got %v", testCase.kind,
+				testCase.text, testCase.format, testCase.want, err)
+		}
+	}
+}
+
+func TestARefusedDateFormatLeavesTheDefaultUnread(test *testing.T) {
+	got := mustFail(test, `report name="t" {
+  parameter "due" type="date" format="02.01.2006" default="24.05.2005"
+  font "body" file="f.ttf" size=9
+  layout pagesize="A4" { detail { field text="x" } }
+}`)
+	want := "not a date format: no directive in '02.01.2006'"
+	if !strings.Contains(got, want) {
+		test.Errorf("want the format refused, got:\n%s", got)
+	}
+	if strings.Contains(got, "24.05.2005") {
+		test.Errorf("want the default left unread, got:\n%s", got)
+	}
+}

@@ -342,12 +342,14 @@ func Decimal(text string) decimal.Decimal {
 // toStarlark converts a Go value supplied as a parameter.
 func toStarlark(value any) starlark.Value {
 	switch typed := value.(type) {
+	case startime.Time:
+		return expr.NewTime(time.Time(typed))
 	case starlark.Value:
 		return typed
 	case decimal.Decimal:
 		return expr.NewDecimal(typed)
 	case time.Time:
-		return startime.Time(typed)
+		return expr.NewTime(typed)
 	case string:
 		return starlark.String(typed)
 	case bool:

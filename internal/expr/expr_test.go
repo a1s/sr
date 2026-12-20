@@ -1,11 +1,11 @@
 package expr
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	gotime "time"
 
-	startime "go.starlark.net/lib/time"
 	"go.starlark.net/starlark"
 )
 
@@ -156,7 +156,7 @@ func TestNoClock(test *testing.T) {
 		test.Error("time.now must not be callable")
 	}
 	// The rest of the module is present.
-	got := evalStr(test, `time.time(year=2005, month=5, day=24).format("02.01.2006")`, nil)
+	got := evalStr(test, `time.time(year=2005, month=5, day=24).format("%d.%m.%Y")`, nil)
 	if got != "24.05.2005" {
 		test.Errorf("time.format = %q", got)
 	}
@@ -368,7 +368,8 @@ func TestFormatArgsSpreadsATuple(test *testing.T) {
 }
 
 func TestStrftime(test *testing.T) {
-	when := gotime.Date(2005, 5, 24, 22, 53, 30, 0, gotime.UTC)
+	when := NewTime(gotime.Date(2005, 5, 24, 22, 53, 30, 0, gotime.UTC))
+	env := map[string]starlark.Value{"when": when}
 	cases := []struct{ spec, want string }{
 		{"%d.%m.%Y", "24.05.2005"},
 		{"%Y-%m-%d %H:%M", "2005-05-24 22:53"},
@@ -378,19 +379,98 @@ func TestStrftime(test *testing.T) {
 		{"%j", "144"},
 		{"%I %p", "10 PM"},
 		{"%S", "30"},
-		{"100%%", "100%"},
+		{"%d: 100%%", "24: 100%"},
 	}
 	for _, testCase := range cases {
-		if got := Strftime(when, testCase.spec); got != testCase.want {
-			test.Errorf("Strftime(%q) = %q, want %q",
-				testCase.spec, got, testCase.want)
+		source := fmt.Sprintf("strftime(when, %q)", testCase.spec)
+		if got := evalStr(test, source, env); got != testCase.want {
+			test.Errorf("%s = %q, want %q", source, got, testCase.want)
+		}
+		source = fmt.Sprintf("when.format(%q)", testCase.spec)
+		if got := evalStr(test, source, env); got != testCase.want {
+			test.Errorf("%s = %q, want %q", source, got, testCase.want)
+		}
+	}
+}
+
+func TestADateFormatNamesItsFields(test *testing.T) {
+	when := NewTime(gotime.Date(2005, 5, 24, 0, 0, 0, 0, gotime.UTC))
+	env := map[string]starlark.Value{"when": when}
+	for _, source := range []string{
+		`when.format("02.01.2006")`,
+		`strftime(when, "02.01.2006")`,
+		`time.parse_time("24.05.2005", "02.01.2006")`,
+	} {
+		prog, err := Compile("test", source)
+		if err != nil {
+			test.Fatal(err)
+		}
+		args := make([]starlark.Value, len(prog.Params))
+		for index, param := range prog.Params {
+			args[index] = env[param]
+		}
+		_, err = prog.Call(&starlark.Thread{}, args)
+		want := "no directive in '02.01.2006'"
+		if err == nil || !strings.Contains(err.Error(), want) {
+			test.Errorf("%s: want a refusal, got %v", source, err)
+		}
+	}
+}
+
+func TestParseTime(test *testing.T) {
+	cases := []struct{ source, want string }{
+		{`time.parse_time("2005-05-24T22:53:30+03:00")`,
+			"2005-05-24 22:53:30 +0300 +0300"},
+		{`time.parse_time("24.05.2005", "%d.%m.%Y")`,
+			"2005-05-24 00:00:00 +0000 UTC"},
+		{`time.parse_time("24.05.2005", format="%d.%m.%Y")`,
+			"2005-05-24 00:00:00 +0000 UTC"},
+		{`time.parse_time("2005-05-24T22:53:30Z", None)`,
+			"2005-05-24 22:53:30 +0000 UTC"},
+		{`type(time.parse_time("24.05.2005", "%d.%m.%Y"))`, "time.time"},
+		{`time.parse_time("24.05.2005", "%d.%m.%Y").format("%A")`, "Tuesday"},
+		{`type(time.from_timestamp(0))`, "time.time"},
+		{`time.from_timestamp(0).format("%Y")`, "1970"},
+		{`time.time(year=2005, month=5, day=24).format("%Y")`, "2005"},
+	}
+	for _, testCase := range cases {
+		if got := evalStr(test, testCase.source, nil); got != testCase.want {
+			test.Errorf("%s = %q, want %q",
+				testCase.source, got, testCase.want)
+		}
+	}
+}
+
+func TestATimeAndADurationAddUp(test *testing.T) {
+	env := map[string]starlark.Value{
+		"when":     NewTime(gotime.Date(2005, 5, 24, 22, 0, 0, 0, gotime.UTC)),
+		"midnight": NewTime(gotime.Date(2005, 5, 24, 0, 0, 0, 0, gotime.UTC)),
+	}
+	// The same instant as `when`, made by time.time rather than given,
+	// so that equal times are equal and hash alike.
+	same := `time.time(year=2005, month=5, day=24, hour=22, location="UTC")`
+	cases := []struct{ source, want string }{
+		{`(when + time.hour).format("%H")`, "23"},
+		{`(time.hour + when).format("%H")`, "23"},
+		{`(when - time.hour).format("%H")`, "21"},
+		{`str(when - midnight)`, "22h0m0s"},
+		{`str(midnight - when)`, "-22h0m0s"},
+		{`str(when > midnight)`, "True"},
+		{`str(when == ` + same + `)`, "True"},
+		{`str(len(dict([(when, 1), (` + same + `, 2)])))`, "1"},
+		{`when.in_location("UTC").format("%H")`, "22"},
+	}
+	for _, testCase := range cases {
+		if got := evalStr(test, testCase.source, env); got != testCase.want {
+			test.Errorf("%s = %q, want %q",
+				testCase.source, got, testCase.want)
 		}
 	}
 }
 
 func TestTruthValues(test *testing.T) {
-	zeroTime := startime.Time(gotime.Time{})
-	epoch := startime.Time(gotime.Unix(0, 0).UTC())
+	zeroTime := NewTime(gotime.Time{})
+	epoch := NewTime(gotime.Unix(0, 0).UTC())
 	zeroDec, _ := ParseDecimal("0.00")
 	oneDec, _ := ParseDecimal("0.01")
 	rec := NewRecord(nil, map[string]starlark.Value{})

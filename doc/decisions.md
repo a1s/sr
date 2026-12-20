@@ -223,6 +223,18 @@ and old templates use it.
 layouts. Requiring every author to learn `"02.01.2006"` to replace
 `'%d.%m.%Y'` is a cost with no benefit.
 
+Since 0.4.0 every date format a template spells takes the same strftime
+directives: `strftime`, a time's `.format`, `time.parse_time`, and the
+`format` of a date or datetime parameter or member. That method is bound
+to go.starlark.net's own time type, so the engine has a time type of its
+own, `expr.Time`. It keeps the library's name, `time.time`, its string
+form, its hash, and its arithmetic with the library's durations, and
+changes only the date format. The directives are read and written by
+`internal/datefmt`, to the rules of
+[expressions.md](expressions.md#date-formats), which s-reports follows too.
+A Go layout is refused rather than read: it has no directive, so it would
+write the same text for every time.
+
 ### Compile once
 
 The predecessor re-parsed every expression from source on every evaluation; its
@@ -787,6 +799,8 @@ Other confirmed behaviour:
 - `time.now` exists and had to be removed from the environment.
 - `time.format` takes Go reference-time layouts:
   `time.time(year=2005, month=5, day=24).format("02.01.2006")` → `"24.05.2005"`.
+  The engine has since replaced it with strftime directives: see
+  [Formatting lives in the engine](#formatting-lives-in-the-engine).
 - `starlarkstruct` gives attribute access, so `customer.last_name` works. An empty
   struct is truthy, so record truth had to be defined as "not `None`".
 - Floats stringify at full precision: `"%s" % (1.0/3)` → `"0.3333333333333333"`.
