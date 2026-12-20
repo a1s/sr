@@ -98,8 +98,8 @@ func TestEmptyFontTableIsAnArray(test *testing.T) {
 // A warning from a band built before the first record carries no record.
 //
 // The title is laid out before the record loop opens, so there is
-// no record to name and naming one would be a guess. ITEM_NUMBER is 0 there,
-// which is what the engine reads the index from.
+// no record to name and naming one would be a guess.  The title reads
+// the first record ahead, but that record has not entered the loop.
 func TestATitleWarningCarriesNoRecord(test *testing.T) {
 	const src = `report name="t" {
   font "body" file="Go-Regular.ttf" size=9

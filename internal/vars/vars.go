@@ -34,8 +34,19 @@ type Accumulator struct {
 	m2      float64
 	samples int
 
-	// values is what list, set and chain retain.
+	// kept is what list, set and chain retain,
+	// and held is how many of its values this state reads.
 	// A set holds the distinct values in first-seen order.
+	kept *retained
+	held int
+}
+
+// retained is the array that list, set and chain append to.
+//
+// Every state of an accumulator between two resets shares it,
+// and each reads the first values of it.  So a snapshot costs nothing,
+// and a fold after Restore appends in place, as any other fold does.
+type retained struct {
 	values []starlark.Value
 }
 
@@ -46,23 +57,33 @@ func New(calc tmpl.CalcMode) *Accumulator { return &Accumulator{calc: calc} }
 // Only list, set and chain do; everything else is constant memory.
 func (a *Accumulator) Retains() bool { return a.calc.Retains() }
 
-// State is a snapshot, taken so that a detail band which turns out not to fit
+// State is a snapshot, taken so that a band which turns out not to fit
 // can have its fold rolled back and reapplied after the eject.
+//
+// A footer built before anything of a new record is placed also puts back
+// a snapshot taken before a reset, so a state must stand on its own:
+// see doc/layout.md#what-a-header-or-footer-sees.
 type State struct {
-	acc    Accumulator
-	values int
+	acc Accumulator
 }
 
 // Snapshot records the accumulator's state.
+//
+// It copies no retained value, so it costs the same for every mode.
 func (acc *Accumulator) Snapshot() State {
-	return State{acc: *acc, values: len(acc.values)}
+	return State{acc: *acc}
 }
 
-// Restore undoes every fold since a snapshot.
+// Restore puts the accumulator back as a snapshot found it.
+//
+// It undoes every fold since the snapshot, and a reset too.
+//
+// A fold after Restore writes over what the folds since the snapshot
+// retained.  So a state taken after the snapshot, and before any reset since,
+// cannot be restored after that fold.  A state taken across a reset can,
+// because a reset starts an array of its own.
 func (acc *Accumulator) Restore(state State) {
-	values := acc.values[:state.values]
 	*acc = state.acc
-	acc.values = values
 }
 
 // Reset empties the accumulator.
@@ -84,14 +105,14 @@ func (acc *Accumulator) Fold(value starlark.Value) error {
 
 	switch acc.calc {
 	case tmpl.CalcList, tmpl.CalcChain:
-		acc.values = append(acc.values, value)
+		acc.keep(value)
 	case tmpl.CalcSet:
-		for _, seen := range acc.values {
+		for _, seen := range acc.values() {
 			if eq, err := starlark.Equal(seen, value); err == nil && eq {
 				return nil
 			}
 		}
-		acc.values = append(acc.values, value)
+		acc.keep(value)
 	case tmpl.CalcSum, tmpl.CalcAvg:
 		sum, err := add(acc.sum, value)
 		if err != nil {
@@ -125,6 +146,26 @@ func (acc *Accumulator) Fold(value starlark.Value) error {
 		acc.m2 += delta * (num - acc.mean)
 	}
 	return nil
+}
+
+// keep retains one value after the ones this state reads.
+//
+// It writes over any value past them, which
+// only a state restored since held: see Restore.
+func (acc *Accumulator) keep(value starlark.Value) {
+	if acc.kept == nil {
+		acc.kept = &retained{}
+	}
+	acc.kept.values = append(acc.kept.values[:acc.held], value)
+	acc.held++
+}
+
+// values returns the retained values this state reads.
+func (acc *Accumulator) values() []starlark.Value {
+	if acc.kept == nil {
+		return nil
+	}
+	return acc.kept.values[:acc.held]
 }
 
 // Value reads the accumulator.
@@ -164,19 +205,19 @@ func (acc *Accumulator) Value() starlark.Value {
 		}
 		return starlark.Float(math.Sqrt(variance))
 	case tmpl.CalcList:
-		list := starlark.NewList(append([]starlark.Value(nil), acc.values...))
+		list := starlark.NewList(append([]starlark.Value(nil), acc.values()...))
 		list.Freeze()
 		return list
 	case tmpl.CalcSet:
-		set := starlark.NewSet(len(acc.values))
-		for _, value := range acc.values {
+		set := starlark.NewSet(acc.held)
+		for _, value := range acc.values() {
 			_ = set.Insert(value)
 		}
 		set.Freeze()
 		return set
 	case tmpl.CalcChain:
 		var out []starlark.Value
-		for _, value := range acc.values {
+		for _, value := range acc.values() {
 			seq, ok := value.(starlark.Iterable)
 			if !ok {
 				// A non-sequence in a chain is a type error, surfaced where

@@ -7,6 +7,11 @@
 - Use strftime directives for parsing datetimes as well as formatting.
 - Refuse datetime formats with wrong or missing strftime directives.
 - Use UTC for datetimes without timezone indication.
+- Read the first record and seed every variable before the record loop starts.
+- Count a group run with no title on the page where its first band is.
+- Count a group run whose title moves to the next page on that page.
+- Leave out the pages that end with nothing drawn on them.
+- While none of a new record is placed, build footers against previous record.
 - Update dependencies.
 
 ## [0.2.0] - 2026-11-08

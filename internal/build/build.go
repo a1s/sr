@@ -153,6 +153,29 @@ type engine struct {
 	groups    []*tmpl.Group
 	groupKey  []starlark.Value
 	groupOpen []bool
+	// groupOpening is whether each group's run is opening: it has begun,
+	// and nothing of it is placed yet. See doc/layout.md#sequence.
+	groupOpening []bool
+	// groupFold is each opening group's group-scoped fold where no title
+	// prints to carry it, so the first band of its run carries it instead:
+	// see doc/layout.md#rollback.
+	groupFold []*fold
+
+	// outgoing is what a footer reads of the record before the one that
+	// entered the loop, until a band of that one is placed, and nil after:
+	// see doc/layout.md#what-a-header-or-footer-sees.
+	outgoing *outgoing
+	// beginning is how many groups, outermost first, the band being placed
+	// begins: a title's group and those around it, or every group for
+	// a detail band.
+	beginning int
+	// unplaced is the folds of the band whose negative-seq subreports are
+	// running. An eject one of them causes rolls them back.
+	unplaced []*fold
+
+	// sheet is how the page being built began, for an engine that
+	// paginates. An inline subreport prints on its host's.
+	sheet pageState
 
 	// swapTitle is a title band that has to be placed above the page header.
 	swapTitle *tmpl.Section
@@ -755,11 +778,13 @@ const noRecord = -1
 
 // recordIndex returns the record a diagnostic raised now names.
 //
-// ITEM_NUMBER is 1-based and is 0 until the first record is read,
-// which is where a report title and the first page header are built:
-// there the index a diagnostic wants is no index at all. Past the
-// last record it still names that record, which is the run a report
-// summary closes.  See doc/printout.md#header-line.
+// The loop's item number is 1-based and is 0 until the first record
+// enters the loop, which is where a report title and the first page
+// header are built.  ITEM_NUMBER reads 1 there, as it reads the first
+// record ahead, but no record produced what those bands hold: the index
+// a diagnostic wants there is no index at all.  Past the last record
+// it still names that record, which is the run a report summary closes.
+// See doc/printout.md#header-line.
 func (eng *engine) recordIndex() int {
 	if eng.ctx.itemNumber == 0 {
 		return noRecord

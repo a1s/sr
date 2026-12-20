@@ -37,9 +37,15 @@ type scopeContext struct {
 	varByName map[string]*varState
 	varOrder  []*varState
 
+	// record is the record that last entered the record loop,
+	// and nil until one has.
 	record     *expr.Record
 	itemNumber int
-	dataCount  int
+	// first is the first record, which THIS reads ahead until a record
+	// has entered the loop, and nil where there are no records:
+	// see doc/layout.md#before-the-first-record.
+	first     *expr.Record
+	dataCount int
 
 	reportCount int
 	pageCount   int
@@ -73,16 +79,33 @@ func newScopeContext(buildTime starlark.Value) *scopeContext {
 	}
 }
 
+// this is what THIS reads: the current record, or the first one
+// read ahead until a record has entered the loop.
+func (ctx *scopeContext) this() *expr.Record {
+	if ctx.record == nil {
+		return ctx.first
+	}
+	return ctx.record
+}
+
+// item is what ITEM_NUMBER reads: 1 while the first record is read ahead.
+func (ctx *scopeContext) item() int {
+	if ctx.record == nil && ctx.first != nil {
+		return 1
+	}
+	return ctx.itemNumber
+}
+
 // lookup resolves one name.
 func (ctx *scopeContext) lookup(name string) (starlark.Value, error) {
 	switch name {
 	case "THIS":
-		if ctx.record == nil {
-			return starlark.None, nil
+		if this := ctx.this(); this != nil {
+			return this, nil
 		}
-		return ctx.record, nil
+		return starlark.None, nil
 	case "ITEM_NUMBER":
-		return starlark.MakeInt(ctx.itemNumber), nil
+		return starlark.MakeInt(ctx.item()), nil
 	case "DATA_COUNT":
 		return starlark.MakeInt(ctx.dataCount), nil
 	case "REPORT_COUNT":
@@ -116,8 +139,8 @@ func (ctx *scopeContext) lookup(name string) (starlark.Value, error) {
 	if state, ok := ctx.varByName[name]; ok {
 		return state.acc.Value(), nil
 	}
-	if ctx.record != nil {
-		if value, err := ctx.record.Attr(name); err == nil && value != nil {
+	if this := ctx.this(); this != nil {
+		if value, err := this.Attr(name); err == nil && value != nil {
 			return value, nil
 		}
 		return nil, fmt.Errorf(
@@ -258,13 +281,17 @@ func (ctx *scopeContext) callWithFinal(
 	return prog.Call(ctx.thread, args)
 }
 
+// names says whether a variable's iter or reset, with its group, is a scope.
+func names(
+	have tmpl.Scope, haveGroup string, scope tmpl.Scope, group string,
+) bool {
+	return have == scope && (scope != tmpl.ScopeGroup || haveGroup == group)
+}
+
 // iterate folds every variable whose iter scope matches.
 func (ctx *scopeContext) iterate(scope tmpl.Scope, group string) error {
 	for _, state := range ctx.varOrder {
-		if state.def.Iter != scope {
-			continue
-		}
-		if scope == tmpl.ScopeGroup && state.def.IterGrp != group {
+		if !names(state.def.Iter, state.def.IterGrp, scope, group) {
 			continue
 		}
 		if err := ctx.fold(state); err != nil {
@@ -292,10 +319,7 @@ func (ctx *scopeContext) fold(state *varState) error {
 // seeding it with init where one is given.
 func (ctx *scopeContext) reset(scope tmpl.Scope, group string) error {
 	for _, state := range ctx.varOrder {
-		if state.def.Reset != scope {
-			continue
-		}
-		if scope == tmpl.ScopeGroup && state.def.ResetGrp != group {
+		if !names(state.def.Reset, state.def.ResetGrp, scope, group) {
 			continue
 		}
 		state.acc.Reset()
@@ -311,6 +335,135 @@ func (ctx *scopeContext) reset(scope tmpl.Scope, group string) error {
 		}
 	}
 	return nil
+}
+
+// begin seeds every variable from its init and folds the iter="report" ones,
+// once, before the title band is built.
+//
+// doc/expressions.md#iter-and-reset: the start of the report is every
+// variable's first reset, whatever its scope, and the reset of the first
+// page and the first column too. Each variable is seeded and then folded
+// before the next one is, in document order, so an init may read a variable
+// declared before it as that one stands once folded.
+func (ctx *scopeContext) begin() error {
+	for _, state := range ctx.varOrder {
+		state.acc.Reset()
+		if state.def.Init != nil {
+			value, err := ctx.eval(state.def.Init)
+			if err != nil {
+				return fmt.Errorf("variable %q init: %w", state.def.Name, err)
+			}
+			if err := state.acc.Fold(value); err != nil {
+				return fmt.Errorf("variable %q init: %w", state.def.Name, err)
+			}
+		}
+		if state.def.Iter != tmpl.ScopeReport {
+			continue
+		}
+		if err := ctx.fold(state); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// savedVar is one accumulator's state, to put back later.
+type savedVar struct {
+	state *varState
+	saved vars.State
+}
+
+// saveResets returns the state of every variable a group's break resets.
+func (ctx *scopeContext) saveResets(group string) []savedVar {
+	var out []savedVar
+	for _, state := range ctx.varOrder {
+		if state.def.Reset == tmpl.ScopeGroup && state.def.ResetGrp == group {
+			out = append(out, savedVar{state: state, saved: state.acc.Snapshot()})
+		}
+	}
+	return out
+}
+
+// fold is a band's variable folds, which an eject the band causes rolls back.
+//
+// doc/layout.md#rollback: the fold is undone before the eject, so the footers
+// of the page it leaves do not count it, and applied again after it,
+// evaluated afresh, so the band counts on the page it lands on.
+//
+// A nil fold changes no variable, and rolls nothing back.
+type fold struct {
+	ctx   *scopeContext
+	scope tmpl.Scope
+	group string
+	// changed is the variables the fold changes,
+	// and before is each one's state before it.
+	changed []*varState
+	before  []vars.State
+}
+
+// newFold applies the folds of a scope, and returns what rolls them back.
+//
+// A record's item and detail scopes begin with their resets: a variable that
+// resets there is seeded again before the scope's variables fold, so the undo
+// puts back the value it had before the reset too. A group's resets are not
+// part of its fold, since every group of a break resets before any of them
+// folds. See doc/expressions.md#iter-and-reset.
+//
+// Only the variables the fold changes are recorded. Where there are none,
+// the fold is nil, so a scope that no variable names costs nothing.
+func (ctx *scopeContext) newFold(
+	scope tmpl.Scope, group string,
+) (*fold, error) {
+	resets := scope != tmpl.ScopeGroup
+	var changed []*varState
+	for _, state := range ctx.varOrder {
+		def := state.def
+		if names(def.Iter, def.IterGrp, scope, group) ||
+			resets && names(def.Reset, def.ResetGrp, scope, group) {
+			changed = append(changed, state)
+		}
+	}
+	if changed == nil {
+		return nil, nil
+	}
+	done := &fold{ctx: ctx, scope: scope, group: group, changed: changed}
+	return done, done.redo()
+}
+
+// enter resets and folds the variables of a record's item or detail scope.
+//
+// It is what a fold of the scope applies, for a caller that puts every
+// variable back itself.
+func (ctx *scopeContext) enter(scope tmpl.Scope) error {
+	if err := ctx.reset(scope, ""); err != nil {
+		return err
+	}
+	return ctx.iterate(scope, "")
+}
+
+// undo rolls the fold back.
+func (done *fold) undo() {
+	if done == nil {
+		return
+	}
+	for index, state := range done.changed {
+		state.acc.Restore(done.before[index])
+	}
+}
+
+// redo applies the fold again, evaluated afresh.
+func (done *fold) redo() error {
+	if done == nil {
+		return nil
+	}
+	done.before = done.before[:0]
+	for _, state := range done.changed {
+		done.before = append(done.before, state.acc.Snapshot())
+	}
+	if done.scope == tmpl.ScopeGroup {
+		return done.ctx.iterate(done.scope, done.group)
+	}
+	return done.ctx.enter(done.scope)
 }
 
 // varSnapshot records every accumulator, so that a band which turns out

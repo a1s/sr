@@ -71,6 +71,9 @@ type deferral struct {
 	// without the slot having to survive until the scope ends.
 	halign geom.HAlign
 	valign geom.VAlign
+	// page is the page the deferral was placed on. A page that is left out
+	// takes its deferrals with it: see doc/layout.md#pages.
+	page *printout.Page
 }
 
 // elementSlot is one element's intermediate state while a band is measured.

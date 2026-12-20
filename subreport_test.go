@@ -254,6 +254,9 @@ func TestInlineSubreportEjectsTheHostPage(test *testing.T) {
 
 // A subreport that paginates itself closes the host's page, builds its own,
 // and the host resumes on a fresh one. Numbering runs straight through.
+//
+// The page the host resumes on is in the document because
+// the host's summary draws on it: see doc/layout.md#pages.
 func TestOwnPagesSubreportSplicesItsPages(test *testing.T) {
 	const src = `report name="host" {
   records { member "name" type="string" }
@@ -270,6 +273,7 @@ func TestOwnPagesSubreportSplicesItsPages(test *testing.T) {
       field expr="name" left=0 right=0
       subreport embedded="lines" seq=1 data="[{'sku': 'a'}, {'sku': 'b'}]"
     }
+    summary height=10 { field text="end" left=0 right=0 }
   }
 }`
 	doc := buildString(test, src, []map[string]any{{"name": "row"}})
@@ -277,7 +281,7 @@ func TestOwnPagesSubreportSplicesItsPages(test *testing.T) {
 		test.Fatalf("pages = %d, want the host's, the child's, and the host's again",
 			len(doc.Pages))
 	}
-	want := []string{"host p1|row", "sub p2|a|b", "host p3"}
+	want := []string{"host p1|row", "sub p2|a|b", "host p3|end"}
 	for index, page := range doc.Pages {
 		if got := strings.Join(lines(page), "|"); got != want[index] {
 			test.Errorf("page %d = %q, want %q", index+1, got, want[index])
@@ -303,6 +307,7 @@ func TestOwnPageNoRestartsNumbering(test *testing.T) {
       field expr="name" left=0 right=0
       subreport embedded="lines" seq=1 ownpageno=#true data="[{'sku': 'a'}]"
     }
+    summary height=10 { field text="end" left=0 right=0 }
   }
 }`
 	doc := buildString(test, src, []map[string]any{{"name": "row"}})
@@ -512,6 +517,7 @@ func TestOwnPagesSubreportRecordsItsGeometry(test *testing.T) {
       field text="row" left=0 right=0
       subreport template="lines.kdl" seq=1 data="items"
     }
+    summary height=10 { field text="resumed" left=0 right=0 }
   }
 }`)
 	doc := buildFile(test, host, []map[string]any{
