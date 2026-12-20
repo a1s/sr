@@ -24,7 +24,6 @@ import (
 	"github.com/a1s/sr/pdf"
 	"github.com/a1s/sr/printout"
 	"github.com/shopspring/decimal"
-	startime "go.starlark.net/lib/time"
 	"go.starlark.net/starlark"
 )
 
@@ -343,11 +342,11 @@ func Decimal(text string) decimal.Decimal {
 func toStarlark(value any) starlark.Value {
 	switch typed := value.(type) {
 	case starlark.Value:
-		return typed
+		return expr.OwnTimes(typed)
 	case decimal.Decimal:
 		return expr.NewDecimal(typed)
 	case time.Time:
-		return startime.Time(typed)
+		return expr.NewTime(typed)
 	case string:
 		return starlark.String(typed)
 	case bool:

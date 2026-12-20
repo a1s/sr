@@ -5,13 +5,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/big"
+	"regexp"
 	"strconv"
 	"strings"
 	gotime "time"
 
+	"github.com/a1s/sr/internal/datefmt"
 	"github.com/a1s/sr/internal/expr"
 	"github.com/shopspring/decimal"
-	startime "go.starlark.net/lib/time"
 	"go.starlark.net/starlark"
 )
 
@@ -68,35 +69,80 @@ func (kind ValueType) ParseScalar(text, format string) (starlark.Value, error) {
 		if err != nil {
 			return nil, err
 		}
-		return startime.Time(when), nil
+		return expr.NewTime(when), nil
 	}
 	return nil, fmt.Errorf("a %s is JSON, not a scalar", kind)
 }
 
+// noOffsetLayout reads an RFC 3339 timestamp with no offset.
+//
+// doc/template.md#parameter-values-as-text reads it in UTC.
+// time.Parse takes a fraction after the seconds
+// without the layout saying so, and a one-digit hour.
+const noOffsetLayout = "2006-01-02T15:04:05"
+
+// noOffset is the shape of the text noOffsetLayout reads.
+//
+// It picks the one layout a value is parsed with,
+// so a refusal is about that layout: month 13 with no offset
+// is refused for its month, not its offset.
+var noOffset = regexp.MustCompile(
+	`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{1,2}:[0-9]{2}:[0-9]{2}(?:[.,][0-9]+)?$`)
+
 // parseTime reads a timestamp.
 //
-// A date yields a time value with zero time of day.
+// A format the node gives is read by its strftime directives, and
+// one that names no zone reads a time in UTC. Without one, a datetime
+// is RFC 3339, read in UTC where it leaves the offset off, and a date
+// is an RFC 3339 date or timestamp. A date yields a time value with
+// zero time of day, in the time's own location.
 func (kind ValueType) parseTime(text, format string) (gotime.Time, error) {
-	layouts := []string{gotime.RFC3339}
-	if kind == TypeDate {
-		layouts = []string{DateLayout, gotime.RFC3339}
-	}
-	if format != "" {
-		layouts = []string{format}
-	}
-	var lastErr error
-	for _, layout := range layouts {
-		when, err := gotime.Parse(layout, text)
-		if err == nil {
-			if kind == TypeDate {
-				when = gotime.Date(when.Year(), when.Month(),
-					when.Day(), 0, 0, 0, 0, when.Location())
-			}
-			return when, nil
+	var when gotime.Time
+	var err error
+	switch {
+	case format != "":
+		when, err = datefmt.Read(format, text, gotime.UTC)
+	case kind == TypeDatetime && noOffset.MatchString(text):
+		when, err = gotime.Parse(noOffsetLayout, text)
+	case kind == TypeDatetime:
+		when, err = ParseRFC3339(text)
+	default:
+		when, err = gotime.Parse(DateLayout, text)
+		if err != nil {
+			when, err = ParseRFC3339(text)
 		}
-		lastErr = err
 	}
-	return gotime.Time{}, fmt.Errorf("%q is not a %s: %v", text, kind, lastErr)
+	if err != nil {
+		return gotime.Time{}, fmt.Errorf("%q is not a %s: %v", text, kind, err)
+	}
+	if kind == TypeDate {
+		when = gotime.Date(when.Year(), when.Month(),
+			when.Day(), 0, 0, 0, 0, when.Location())
+	}
+	return when, nil
+}
+
+// ParseRFC3339 reads an RFC 3339 timestamp into a fixed offset.
+//
+// A zero offset gives UTC. time.Parse names an offset after the
+// machine's own zone where the two agree, which would make %Z write EEST
+// on one machine and +0300 on the next. Read in UTC, an offset that is
+// not zero is never matched.
+func ParseRFC3339(text string) (gotime.Time, error) {
+	return gotime.ParseInLocation(gotime.RFC3339, text, gotime.UTC)
+}
+
+// CheckDateFormat refuses a `format` that cannot read a date.
+//
+// The template is refused where it gives the format, rather than
+// on the first value the format meets. A format with no directive
+// is one: a Go layout a template carries from before reads
+// only its own spelling, so every value would be refused.
+func CheckDateFormat(format string) error {
+	if err := datefmt.Check(format); err != nil {
+		return fmt.Errorf("not a date format: %w", err)
+	}
+	return nil
 }
 
 // DecodeObject reads text as the JSON an object parameter is given as.

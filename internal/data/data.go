@@ -144,15 +144,16 @@ func Convert(raw any, kind tmpl.ValueType, format string) (starlark.Value, error
 		raw = typed.String()
 	case gotime.Time:
 		if kind == tmpl.TypeDate {
-			return startime.Time(gotime.Date(typed.Year(),
+			return expr.NewTime(gotime.Date(typed.Year(),
 				typed.Month(), typed.Day(), 0, 0, 0, 0, typed.Location())), nil
 		}
 		if kind == tmpl.TypeDatetime {
-			return startime.Time(typed), nil
+			return expr.NewTime(typed), nil
 		}
 		raw = typed.Format(gotime.RFC3339)
-	case startime.Time:
-		return Convert(gotime.Time(typed), kind, format)
+	case expr.Time, startime.Time:
+		when, _ := expr.AsTime(typed.(starlark.Value))
+		return Convert(when, kind, format)
 	}
 
 	switch kind {
@@ -284,7 +285,7 @@ func generic(raw any) starlark.Value {
 	case expr.Decimal:
 		return typed
 	case gotime.Time:
-		return startime.Time(typed)
+		return expr.NewTime(typed)
 	case map[string]any:
 		return objectValue(typed)
 	case []any:
@@ -296,7 +297,7 @@ func generic(raw any) starlark.Value {
 		list.Freeze()
 		return list
 	case starlark.Value:
-		return typed
+		return expr.OwnTimes(typed)
 	}
 	return goReflect(raw)
 }
@@ -453,7 +454,7 @@ func MatchesType(value starlark.Value, kind tmpl.ValueType) bool {
 		_, ok := value.(starlark.Bool)
 		return ok
 	case tmpl.TypeDate, tmpl.TypeDatetime:
-		_, ok := value.(startime.Time)
+		_, ok := value.(expr.Time)
 		return ok
 	case tmpl.TypeObject:
 		_, ok := value.(*expr.Record)

@@ -7,7 +7,6 @@ import (
 	"strconv"
 	"strings"
 
-	startime "go.starlark.net/lib/time"
 	"go.starlark.net/starlark"
 )
 
@@ -227,7 +226,7 @@ func Str(value starlark.Value) string {
 		return string(typed)
 	case starlark.NoneType:
 		return "None"
-	case startime.Time:
+	case Time:
 		return typed.String()
 	}
 	return value.String()

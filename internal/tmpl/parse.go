@@ -244,15 +244,11 @@ func (psr *parser) parseParameter(node *kdl.Node) *Parameter {
 	if param.HasDefault && param.DefaultExpr != nil {
 		psr.errf(node, "default", "default and defaultexpr are alternatives")
 	}
-	if param.HasDefault {
+	readable := psr.checkFormat(node, param.Format, param.Type, "parameter")
+	if param.HasDefault && readable {
 		if err := checkDefault(param.Default, param.Type, param.Format); err != nil {
 			psr.errf(node, "default", "%v", err)
 		}
-	}
-	if param.Format != "" && !param.Type.IsTemporal() {
-		psr.errf(node, "format",
-			"format reads a date, and this parameter is a %s",
-			param.Type)
 	}
 	return param
 }
@@ -274,11 +270,7 @@ func (psr *parser) parseRecords(node *kdl.Node) *Records {
 		}
 		pr.done()
 		psr.allowChildren(child)
-		if member.Format != "" && !member.Type.IsTemporal() {
-			psr.errf(child, "format",
-				"format reads a date, and this member is a %s",
-				member.Type)
-		}
+		psr.checkFormat(child, member.Format, member.Type, "member")
 		if _, dup := recs.ByName[name]; dup {
 			psr.errf(child, "", "duplicate member %q", name)
 			continue
@@ -287,6 +279,33 @@ func (psr *parser) parseRecords(node *kdl.Node) *Records {
 		recs.Members = append(recs.Members, member)
 	}
 	return recs
+}
+
+// checkFormat reports a `format` that cannot read a value of this type.
+//
+// It returns whether a default can be read by the format.
+// Only a date or datetime reads one. An empty format is none,
+// and the value is then RFC 3339. A date format that is refused
+// leaves the default unread, so that one mistake is reported once.
+func (psr *parser) checkFormat(
+	node *kdl.Node,
+	format string,
+	kind ValueType,
+	role string,
+) bool {
+	if format == "" {
+		return true
+	}
+	if !kind.IsTemporal() {
+		psr.errf(node, "format",
+			"format reads a date, and this %s is a %s", role, kind)
+		return true
+	}
+	if err := CheckDateFormat(format); err != nil {
+		psr.errf(node, "format", "%v", err)
+		return false
+	}
+	return true
 }
 
 func (psr *parser) parseVariable(node *kdl.Node) *Variable {

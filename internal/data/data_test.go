@@ -46,7 +46,7 @@ func TestConvertPerDeclaredType(test *testing.T) {
 		{tmpl.TypeBool, "", "false", "False"},
 		{tmpl.TypeDatetime, "", "2005-05-24T22:53:30Z", "2005-05-24 22:53:30 +0000 UTC"},
 		{tmpl.TypeDate, "", "2005-05-24", "2005-05-24 00:00:00 +0000 UTC"},
-		{tmpl.TypeDate, "02.01.2006", "24.05.2005", "2005-05-24 00:00:00 +0000 UTC"},
+		{tmpl.TypeDate, "%d.%m.%Y", "24.05.2005", "2005-05-24 00:00:00 +0000 UTC"},
 	}
 	for _, testCase := range cases {
 		got, err := Convert(testCase.raw, testCase.kind, testCase.format)

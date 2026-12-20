@@ -3,14 +3,11 @@ package expr
 import (
 	"fmt"
 	"math"
-	"strconv"
-	"strings"
 	gotime "time"
 
+	"github.com/a1s/sr/internal/datefmt"
 	starmath "go.starlark.net/lib/math"
-	startime "go.starlark.net/lib/time"
 	"go.starlark.net/starlark"
-	"go.starlark.net/starlarkstruct"
 )
 
 // PredefinedNames are the names the engine supplies to every expression,
@@ -37,19 +34,6 @@ const FinalName = "FINAL"
 // PositionNames are the two predefined names whose value depends on where in
 // the frame a band lands. A band whose expressions read either is not cached.
 var PositionNames = []string{"VERTICAL_POSITION", "VERTICAL_SPACE"}
-
-// timeModule is Starlark's time module with `now` removed:
-// expressions are hermetic, and BUILD_TIME is the only clock.
-var timeModule = func() *starlarkstruct.Module {
-	members := make(starlark.StringDict, len(startime.Module.Members))
-	for name, value := range startime.Module.Members {
-		if name == "now" {
-			continue
-		}
-		members[name] = value
-	}
-	return &starlarkstruct.Module{Name: "time", Members: members}
-}()
 
 // Predeclared is the fixed part of every expression's environment: the modules
 // and the engine's own builtins. Names here resolve ahead of parameters,
@@ -213,66 +197,15 @@ func builtinStrftime(
 	if err != nil {
 		return nil, err
 	}
-	when, ok := value.(startime.Time)
+	when, ok := value.(Time)
 	if !ok {
 		return nil, fmt.Errorf("strftime(): want a time, got %s", value.Type())
 	}
-	return starlark.String(Strftime(gotime.Time(when), spec)), nil
-}
-
-// Strftime formats a time with the familiar % directives.
-// It is locale-independent: month and day names are English.
-func Strftime(when gotime.Time, spec string) string {
-	var out strings.Builder
-	runes := []rune(spec)
-	for index := 0; index < len(runes); index++ {
-		if runes[index] != '%' || index+1 >= len(runes) {
-			out.WriteRune(runes[index])
-			continue
-		}
-		index++
-		// nolint:staticcheck // False positive: QF1012 (out is not an io.Writer)
-		switch runes[index] {
-		case 'Y':
-			out.WriteString(strconv.Itoa(when.Year()))
-		case 'y':
-			out.WriteString(fmt.Sprintf("%02d", when.Year()%100))
-		case 'm':
-			out.WriteString(fmt.Sprintf("%02d", int(when.Month())))
-		case 'd':
-			out.WriteString(fmt.Sprintf("%02d", when.Day()))
-		case 'H':
-			out.WriteString(fmt.Sprintf("%02d", when.Hour()))
-		case 'M':
-			out.WriteString(fmt.Sprintf("%02d", when.Minute()))
-		case 'S':
-			out.WriteString(fmt.Sprintf("%02d", when.Second()))
-		case 'j':
-			out.WriteString(fmt.Sprintf("%03d", when.YearDay()))
-		case 'B':
-			out.WriteString(when.Month().String())
-		case 'b':
-			out.WriteString(when.Format("Jan"))
-		case 'A':
-			out.WriteString(when.Weekday().String())
-		case 'a':
-			out.WriteString(when.Format("Mon"))
-		case 'p':
-			out.WriteString(when.Format("PM"))
-		case 'I':
-			out.WriteString(when.Format("03"))
-		case 'Z':
-			out.WriteString(when.Format("MST"))
-		case 'z':
-			out.WriteString(when.Format("-0700"))
-		case '%':
-			out.WriteByte('%')
-		default:
-			out.WriteByte('%')
-			out.WriteRune(runes[index])
-		}
+	text, err := datefmt.Write(spec, gotime.Time(when))
+	if err != nil {
+		return nil, err
 	}
-	return out.String()
+	return starlark.String(text), nil
 }
 
 // Truth applies the truth rules of doc/expressions.md#truth-values.

@@ -27,7 +27,6 @@ import (
 	"github.com/a1s/sr/internal/tmpl"
 	"github.com/a1s/sr/internal/vars"
 	"github.com/a1s/sr/printout"
-	startime "go.starlark.net/lib/time"
 	"go.starlark.net/starlark"
 )
 
@@ -219,7 +218,7 @@ func newEngine(report *tmpl.Report, opts Options) *engine {
 	eng := &engine{
 		report:  report,
 		opts:    opts,
-		ctx:     newScopeContext(startime.Time(buildTime)),
+		ctx:     newScopeContext(expr.NewTime(buildTime)),
 		pending: map[string][]*deferral{},
 	}
 	eng.adopt(doc)
