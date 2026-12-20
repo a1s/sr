@@ -6,6 +6,7 @@ import (
 	"testing"
 	gotime "time"
 
+	startime "go.starlark.net/lib/time"
 	"go.starlark.net/starlark"
 )
 
@@ -430,7 +431,10 @@ func TestParseTime(test *testing.T) {
 		{`type(time.parse_time("24.05.2005", "%d.%m.%Y"))`, "time.time"},
 		{`time.parse_time("24.05.2005", "%d.%m.%Y").format("%A")`, "Tuesday"},
 		{`type(time.from_timestamp(0))`, "time.time"},
-		{`time.from_timestamp(0).format("%Y")`, "1970"},
+		// UTC, not the machine's own zone.
+		{`time.from_timestamp(0).format("%Y-%m-%d %H:%M %Z")`,
+			"1970-01-01 00:00 UTC"},
+		{`str(time.from_timestamp(1, 500).unix_nano)`, "1000000500"},
 		{`time.time(year=2005, month=5, day=24).format("%Y")`, "2005"},
 	}
 	for _, testCase := range cases {
@@ -438,6 +442,67 @@ func TestParseTime(test *testing.T) {
 			test.Errorf("%s = %q, want %q",
 				testCase.source, got, testCase.want)
 		}
+	}
+}
+
+func TestAnRFC3339OffsetIsFixedWhateverTheLocation(test *testing.T) {
+	if _, err := gotime.LoadLocation("Europe/Riga"); err != nil {
+		test.Skip("no time zone data:", err)
+	}
+	// Riga is +03:00 in May. The offset still has no zone name,
+	// as s-reports reads it.
+	source := `time.parse_time("2005-05-24T22:53:30+03:00",` +
+		` location="Europe/Riga").format("%H:%M %Z")`
+	if got := evalStr(test, source, nil); got != "22:53 +0300" {
+		test.Errorf("%s = %q, want %q", source, got, "22:53 +0300")
+	}
+}
+
+func TestALibraryTimeInAContainerIsTheEngines(test *testing.T) {
+	when := gotime.Date(2005, 5, 24, 22, 0, 0, 0, gotime.UTC)
+	library := startime.Time(when)
+	dict := starlark.NewDict(1)
+	if err := dict.SetKey(library, starlark.Tuple{library}); err != nil {
+		test.Fatal(err)
+	}
+	set := starlark.NewSet(1)
+	if err := set.Insert(library); err != nil {
+		test.Fatal(err)
+	}
+	cyclic := starlark.NewList([]starlark.Value{library})
+	if err := cyclic.Append(cyclic); err != nil {
+		test.Fatal(err)
+	}
+	given := starlark.NewList([]starlark.Value{
+		library, starlark.Tuple{library}, dict, set, cyclic,
+	})
+	env := map[string]starlark.Value{
+		"dates": OwnTimes(given),
+		"when":  NewTime(when),
+	}
+	// The library's Cmp panics on the engine's time, so each of these
+	// would crash if a library time were left in the value.
+	cases := []string{
+		`dates[0] == when`,
+		`dates[0] < when + time.hour`,
+		`dates[1][0] == when`,
+		`dates[2][when][0] == when`,
+		`when in dates[3]`,
+		`dates[4][0] == when`,
+		`dates[4][1][1][0] == when`,
+	}
+	for _, source := range cases {
+		if got := evalStr(test, "str("+source+")", env); got != "True" {
+			test.Errorf("%s = %s, want True", source, got)
+		}
+	}
+	if got := evalStr(test, `dates[0].format("%d.%m.%Y")`, env); got !=
+		"24.05.2005" {
+		test.Errorf("the time takes no date format: got %q", got)
+	}
+	plain := starlark.NewList([]starlark.Value{NewTime(when)})
+	if OwnTimes(plain) != plain {
+		test.Error("a list with no library time is copied")
 	}
 }
 

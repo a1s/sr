@@ -219,11 +219,11 @@ precision call the engine's `format()` builtin rather than `%`.
 `%i` is accepted as an alias for `%d` because Python and Starlark both take it
 and old templates use it.
 
-`strftime` exists because Starlark's `time.format` takes Go reference-time
-layouts. Requiring every author to learn `"02.01.2006"` to replace
-`'%d.%m.%Y'` is a cost with no benefit.
+`strftime` came first, because Starlark's `time.format` took Go
+reference-time layouts. Requiring every author to learn `"02.01.2006"`
+to replace `'%d.%m.%Y'` is a cost with no benefit.
 
-Since 0.4.0 every date format a template spells takes the same strftime
+Since 0.3.0 every date format a template spells takes the same strftime
 directives: `strftime`, a time's `.format`, `time.parse_time`, and the
 `format` of a date or datetime parameter or member. That method is bound
 to go.starlark.net's own time type, so the engine has a time type of its
@@ -708,7 +708,7 @@ Group names are checked against their derived names too: a group called `PAGE`
 would produce a `PAGE_COUNT` that already exists.
 
 **`format` means two different things, and keeps one name.** On a `parameter`
-or a `member` it is a date parsing layout; on a `field` or a `barcode` it is a `%`
+or a `member` it is a date format; on a `field` or a `barcode` it is a `%`
 format specification. They never appear on the same node and each reads naturally
 in place, so renaming one to `parse` was judged more confusing than the overload —
 but validation has to scope its rules to the node type, and an early draft of the

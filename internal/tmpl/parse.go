@@ -281,9 +281,9 @@ func (psr *parser) parseRecords(node *kdl.Node) *Records {
 	return recs
 }
 
-// checkFormat reports a `format` that cannot read a value of this type,
-// and says whether a default can be read by it.
+// checkFormat reports a `format` that cannot read a value of this type.
 //
+// It returns whether a default can be read by the format.
 // Only a date or datetime reads one. An empty format is none,
 // and the value is then RFC 3339. A date format that is refused
 // leaves the default unread, so that one mistake is reported once.

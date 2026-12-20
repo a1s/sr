@@ -25,8 +25,9 @@ import (
 	gotime "time"
 )
 
-// Write returns a time written the way a format spells it,
-// in the location the time is in.
+// Write returns a time as a format spells it.
+//
+// The time is written in its own location.
 func Write(spec string, when gotime.Time) (string, error) {
 	compiled, err := lookup(spec)
 	if err != nil {
@@ -43,9 +44,11 @@ func Write(spec string, when gotime.Time) (string, error) {
 	return out.String(), nil
 }
 
-// Check refuses a format that cannot read a time, without reading one:
-// a directive that is not one of the eighteen, a % that ends the format,
-// a format with no directive, or one that names a directive twice.
+// Check refuses a format that cannot read a time.
+//
+// It reads no time. It refuses a directive that is not one
+// of the eighteen, a % at the end of the format, a format
+// with no directive, and a format that names a directive twice.
 func Check(spec string) error {
 	compiled, err := lookup(spec)
 	if err != nil {
@@ -106,8 +109,9 @@ type chunk struct {
 	text      string
 }
 
-// format is a format split into chunks, with the pattern that reads it
-// once something has asked to read.
+// format is a format split into chunks.
+//
+// It compiles the pattern that reads it on the first read.
 type format struct {
 	spec    string
 	chunks  []chunk
@@ -117,6 +121,7 @@ type format struct {
 }
 
 // formatsKept is how many formats are kept split and compiled.
+//
 // A report uses a handful, and writes or reads a time with one of them
 // per value, so the table is emptied rather than ordered when it fills.
 const formatsKept = 256
@@ -148,8 +153,9 @@ func lookup(spec string) (*format, error) {
 	return compiled, nil
 }
 
-// split returns a format as a run of chunks, each a directive
-// or literal text. %% is a literal %.
+// split returns a format as a run of chunks.
+//
+// Each chunk is a directive or literal text. %% is a literal %.
 func split(spec string) ([]chunk, error) {
 	var chunks []chunk
 	var literal strings.Builder
@@ -237,15 +243,17 @@ func (compiled *format) compile() (*regexp.Regexp, error) {
 	return regexp.Compile(source.String())
 }
 
-// isNumeric says whether a directive reads a number,
-// which is what makes a number beside it be read at its full width.
+// isNumeric tells if a directive reads a number.
+//
+// A number beside a numeric directive is read at its full width.
 func isNumeric(directive rune) bool {
 	_, ok := fullWidth[directive]
 	return ok
 }
 
-// whitespace is what Python calls whitespace in an ASCII pattern,
-// the vertical tab included, which Go's \s leaves out.
+// whitespace is what Python calls whitespace in an ASCII pattern.
+//
+// It includes the vertical tab, which Go's \s leaves out.
 const whitespace = `[\t\n\v\f\r ]`
 
 var whitespaceRun = regexp.MustCompile(whitespace + `+`)
@@ -303,10 +311,12 @@ func namesPattern(directive string, names []string) string {
 	return `(?P<` + directive + `>` + strings.Join(folded, "|") + `)`
 }
 
-// readers are what each directive reads. The numeric patterns are
-// Python's own, alternatives and all, which take a number with its
-// leading zero or without. Go's regexp prefers the earlier alternative
-// as Python's does, so the two read the same text the same way.
+// readers are the patterns each directive reads.
+//
+// The numeric patterns are Python's own, alternatives and all, which
+// take a number with its leading zero or without. Go's regexp prefers
+// the earlier alternative as Python's does, so the two read the same
+// text the same way.
 var readers = map[rune]string{
 	'Y': `(?P<Y>\d\d\d\d)`,
 	'y': `(?P<y>\d\d)`,
@@ -332,15 +342,17 @@ var readers = map[rune]string{
 		`|[+-]\d\d[0-5]\d(?:[0-5]\d)?)`,
 }
 
-// fullWidth is what a number reads when another number touches it,
-// before or after, with nothing between: its full width, leading zero
-// and all. Python's patterns would end it wherever the rest still
-// matches, and so read `1012005` by `%d%m%Y` as 10 January, where the
-// text is as likely the number 01012005 with its zero lost. At full
-// width it is refused. The last number of the run is held to it too:
-// were it let off, `%H%M` would read `105`, which is 01:05 with its
-// zero lost, as 10:05. A space still pads a day or an hour, which keeps
-// it two wide.
+// fullWidth is what a number reads when another number touches it.
+//
+// A number touches another when nothing is between them, before or
+// after. It is then read at its full width, leading zero and all.
+// Python's patterns would end it wherever the rest still matches,
+// and so read `1012005` by `%d%m%Y` as 10 January, where the text is
+// as likely the number 01012005 with its zero lost. At full width
+// it is refused. The last number of the run is held to it too:
+// were it let off, `%H%M` would read `105`, which is 01:05 with
+// its zero lost, as 10:05. A space still pads a day or an hour,
+// which keeps it two wide.
 var fullWidth = map[rune]string{
 	'Y': readers['Y'],
 	'y': readers['y'],
@@ -425,9 +437,11 @@ func weekdayName(when gotime.Time) string {
 	return longWeekdays[(int(when.Weekday())+6)%7]
 }
 
-// zoneName returns the abbreviation of a time's zone, or its offset
-// where the zone has none made of letters: a fixed offset, which is what
-// a parsed -0700 leaves behind, or a zone whose abbreviation is a number.
+// zoneName returns the abbreviation of a time's zone, or its offset.
+//
+// The offset is written where the zone has no abbreviation made of
+// letters: a fixed offset, which is what a parsed -0700 leaves behind,
+// or a zone whose abbreviation is a number.
 func zoneName(when gotime.Time) string {
 	name, offset := when.Zone()
 	if name != "" && strings.Trim(name,
@@ -437,7 +451,8 @@ func zoneName(when gotime.Time) string {
 	return offsetText(offset)
 }
 
-// offsetText returns an offset in hours and minutes, `+0300`.
+// offsetText returns an offset in hours and minutes, as `+0300` does.
+//
 // Seconds, which some zones' early offsets had, are left off.
 func offsetText(seconds int) string {
 	sign := "+"
@@ -535,8 +550,10 @@ func assemble(
 		hour, minute, second, microsecond*1000, zone), nil
 }
 
-// checkFields says why calendar fields name no time, in this engine's
-// words, the ones s-reports uses whatever its Python says.
+// checkFields says why calendar fields name no time.
+//
+// The words are this engine's, the ones s-reports uses
+// whatever its Python says.
 func checkFields(year, month, day, hour, minute, second int) error {
 	if year < 1 || year > 9999 {
 		return fmt.Errorf("year %d is outside 1 to 9999", year)
@@ -591,9 +608,10 @@ func zoneOffset(found string) int {
 	return total
 }
 
-// quote writes text as Python's repr writes a string, so that a message
-// reads as s-reports' does: in single quotes, or in double quotes where
-// the text holds a single quote and no double one.
+// quote writes text as Python's repr writes a string.
+//
+// A message then reads as s-reports' does: in single quotes, or in
+// double quotes where the text holds a single quote and no double one.
 func quote(text string) string {
 	mark := byte('\'')
 	if strings.Contains(text, "'") && !strings.Contains(text, `"`) {

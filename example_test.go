@@ -8,6 +8,8 @@ import (
 
 	"github.com/a1s/sr/meta"
 	"github.com/a1s/sr/printout"
+	startime "go.starlark.net/lib/time"
+	"go.starlark.net/starlark"
 )
 
 // buildSakila is the reference example end to end:
@@ -214,6 +216,36 @@ func TestRequiredParameter(test *testing.T) {
 	_, err = tpl.Build(rowsOf(1), StrictFonts(), WithBuildTime(fixedTime), WithParam("needed", 7))
 	if err != nil {
 		test.Errorf("supplying the parameter must build: %v", err)
+	}
+}
+
+// A Starlark list a caller passes may hold go.starlark.net's own time.
+// Inside the engine it is the engine's time, so it compares with
+// BUILD_TIME rather than panicking in the library's Cmp.
+func TestALibraryTimeInAListParameter(test *testing.T) {
+	const src = `report name="t" {
+  parameter "dates" type="list"
+  records { member "n" type="int" }
+  font "body" file="Go-Regular.ttf" size=8
+  layout width=200 height=200 leftmargin=10 rightmargin=10 topmargin=10 bottommargin=10 {
+    style font="body" color="black"
+    detail height=10 { field expr="str(dates[0] < BUILD_TIME)" left=0 width=100 height=10 }
+  }
+}`
+	tpl, err := ParseTemplate("example/fonts/test.kdl", src)
+	if err != nil {
+		test.Fatal(err)
+	}
+	dates := starlark.NewList([]starlark.Value{
+		startime.Time(fixedTime.Add(-time.Hour)),
+	})
+	out, err := tpl.Build(rowsOf(1), StrictFonts(),
+		WithBuildTime(fixedTime), WithParam("dates", dates))
+	if err != nil {
+		test.Fatal(err)
+	}
+	if got := joined(lines(out.Pages[0])); got != "True" {
+		test.Errorf("got %q, want True", got)
 	}
 }
 

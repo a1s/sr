@@ -74,15 +74,18 @@ func (kind ValueType) ParseScalar(text, format string) (starlark.Value, error) {
 	return nil, fmt.Errorf("a %s is JSON, not a scalar", kind)
 }
 
-// noOffsetLayout reads an RFC 3339 timestamp that leaves the offset off,
-// which doc/template.md#parameter-values-as-text reads in UTC.
-// time.Parse takes a fraction after the seconds without the layout
-// saying so, and a one-digit hour.
+// noOffsetLayout reads an RFC 3339 timestamp with no offset.
+//
+// doc/template.md#parameter-values-as-text reads it in UTC.
+// time.Parse takes a fraction after the seconds
+// without the layout saying so, and a one-digit hour.
 const noOffsetLayout = "2006-01-02T15:04:05"
 
-// noOffset is the shape of the text noOffsetLayout reads. It picks the one
-// layout a value is parsed with, so a refusal is about that layout:
-// month 13 with no offset is refused for its month, not its offset.
+// noOffset is the shape of the text noOffsetLayout reads.
+//
+// It picks the one layout a value is parsed with,
+// so a refusal is about that layout: month 13 with no offset
+// is refused for its month, not its offset.
 var noOffset = regexp.MustCompile(
 	`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{1,2}:[0-9]{2}:[0-9]{2}(?:[.,][0-9]+)?$`)
 
@@ -119,20 +122,22 @@ func (kind ValueType) parseTime(text, format string) (gotime.Time, error) {
 	return when, nil
 }
 
-// ParseRFC3339 reads an RFC 3339 timestamp into a fixed offset,
-// or UTC where the offset is zero.
+// ParseRFC3339 reads an RFC 3339 timestamp into a fixed offset.
 //
-// time.Parse names an offset after the machine's own zone where the two
-// agree, which would make %Z write EEST on one machine and +0300 on
-// the next. Read in UTC, an offset that is not zero is never matched.
+// A zero offset gives UTC. time.Parse names an offset after the
+// machine's own zone where the two agree, which would make %Z write EEST
+// on one machine and +0300 on the next. Read in UTC, an offset that is
+// not zero is never matched.
 func ParseRFC3339(text string) (gotime.Time, error) {
 	return gotime.ParseInLocation(gotime.RFC3339, text, gotime.UTC)
 }
 
-// CheckDateFormat refuses a `format` that cannot read a date,
-// where the template gives it rather than on the first value it meets.
-// A format with no directive is one: a Go layout a template carries
-// from before reads only its own spelling, so every value would be refused.
+// CheckDateFormat refuses a `format` that cannot read a date.
+//
+// The template is refused where it gives the format, rather than
+// on the first value the format meets. A format with no directive
+// is one: a Go layout a template carries from before reads
+// only its own spelling, so every value would be refused.
 func CheckDateFormat(format string) error {
 	if err := datefmt.Check(format); err != nil {
 		return fmt.Errorf("not a date format: %w", err)

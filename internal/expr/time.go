@@ -2,6 +2,7 @@ package expr
 
 import (
 	"fmt"
+	"slices"
 	gotime "time"
 
 	"github.com/a1s/sr/internal/datefmt"
@@ -30,8 +31,9 @@ var (
 // NewTime returns a Go time as an expression's time value.
 func NewTime(when gotime.Time) Time { return Time(when) }
 
-// AsTime returns the Go time a time value holds, whichever
-// of the engine's type and Starlark's library type it is.
+// AsTime returns the Go time a time value holds.
+//
+// The value may be the engine's time or Starlark's library time.
 func AsTime(value starlark.Value) (gotime.Time, bool) {
 	switch typed := value.(type) {
 	case Time:
@@ -40,6 +42,137 @@ func AsTime(value starlark.Value) (gotime.Time, bool) {
 		return gotime.Time(typed), true
 	}
 	return gotime.Time{}, false
+}
+
+// OwnTimes returns a value with the engine's time in place of the library's.
+//
+// It looks into lists, tuples, dicts, and sets as well. A library caller
+// may pass go.starlark.net's time. The two types have the same name,
+// time.time, so Starlark compares them, and the library's Cmp then
+// panics on the engine's time. A value that holds no library time
+// is returned as it is. One that does is copied, cycles and all, and
+// the copy is frozen, as the lists the engine makes of Go values are.
+func OwnTimes(value starlark.Value) starlark.Value {
+	if !holdsLibraryTime(value, map[starlark.Value]bool{}) {
+		return value
+	}
+	owner := timeOwner{copies: map[starlark.Value]starlark.Value{}}
+	owned := owner.own(value)
+	owned.Freeze()
+	return owned
+}
+
+// holdsLibraryTime tells if a value is a library time or holds one.
+//
+// The seen map holds the lists, dicts, and sets already looked into,
+// so a container that holds itself is looked into once.
+func holdsLibraryTime(
+	value starlark.Value,
+	seen map[starlark.Value]bool,
+) bool {
+	holds := func(item starlark.Value) bool {
+		return holdsLibraryTime(item, seen)
+	}
+	switch typed := value.(type) {
+	case startime.Time:
+		return true
+	case starlark.Tuple:
+		return slices.ContainsFunc(typed, holds)
+	case *starlark.List:
+		if !firstVisit(seen, typed) {
+			return false
+		}
+		for item := range typed.Elements() {
+			if holds(item) {
+				return true
+			}
+		}
+	case *starlark.Dict:
+		if !firstVisit(seen, typed) {
+			return false
+		}
+		for key, item := range typed.Entries() {
+			if holds(key) || holds(item) {
+				return true
+			}
+		}
+	case *starlark.Set:
+		if !firstVisit(seen, typed) {
+			return false
+		}
+		for item := range typed.Elements() {
+			if holds(item) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// firstVisit marks a container as seen, and tells if it was not before.
+func firstVisit(seen map[starlark.Value]bool, container starlark.Value) bool {
+	if seen[container] {
+		return false
+	}
+	seen[container] = true
+	return true
+}
+
+// timeOwner copies a value with the engine's time in place of the library's.
+//
+// The copies map holds the copy of each list, dict, and set.
+// A copy goes in before what it holds, so a container that
+// holds itself is copied once, and the copy holds itself.
+type timeOwner struct {
+	copies map[starlark.Value]starlark.Value
+}
+
+// own returns the copy of one value.
+//
+// A new container is not frozen, and a key that hashed in the dict
+// or set it came from hashes in the copy too, so no insert can fail.
+func (owner timeOwner) own(value starlark.Value) starlark.Value {
+	switch typed := value.(type) {
+	case startime.Time:
+		return Time(typed)
+	case starlark.Tuple:
+		items := make(starlark.Tuple, len(typed))
+		for index, item := range typed {
+			items[index] = owner.own(item)
+		}
+		return items
+	case *starlark.List:
+		if done, ok := owner.copies[typed]; ok {
+			return done
+		}
+		list := starlark.NewList(make([]starlark.Value, 0, typed.Len()))
+		owner.copies[typed] = list
+		for item := range typed.Elements() {
+			_ = list.Append(owner.own(item))
+		}
+		return list
+	case *starlark.Dict:
+		if done, ok := owner.copies[typed]; ok {
+			return done
+		}
+		dict := starlark.NewDict(typed.Len())
+		owner.copies[typed] = dict
+		for key, item := range typed.Entries() {
+			_ = dict.SetKey(owner.own(key), owner.own(item))
+		}
+		return dict
+	case *starlark.Set:
+		if done, ok := owner.copies[typed]; ok {
+			return done
+		}
+		set := starlark.NewSet(typed.Len())
+		owner.copies[typed] = set
+		for item := range typed.Elements() {
+			_ = set.Insert(owner.own(item))
+		}
+		return set
+	}
+	return value
 }
 
 // String writes the time as Starlark's time.time does.
@@ -69,7 +202,7 @@ func (when Time) Cmp(other starlark.Value, depth int) (int, error) {
 	return gotime.Time(when).Compare(that), nil
 }
 
-// Binary implements time + duration, time - duration and time - time.
+// Binary implements time + duration, time - duration, and time - time.
 //
 // A duration is the library's. Its own Binary knows only the library's
 // time, so `duration + time` comes here, with the time on the right.
@@ -111,8 +244,7 @@ func (when Time) Attr(name string) (starlark.Value, error) {
 	return startime.Time(when).Attr(name)
 }
 
-// AttrNames lists the methods and then the fields,
-// as Starlark's time.time does.
+// AttrNames lists the methods and then the fields, as time.time does.
 func (when Time) AttrNames() []string {
 	return startime.Time(when).AttrNames()
 }
@@ -156,10 +288,12 @@ func timeInLocation(
 	return Time(gotime.Time(fn.Receiver().(Time)).In(location)), nil
 }
 
-// timeModule is Starlark's time module with `now` removed, since
-// expressions are hermetic and BUILD_TIME is the only clock, and with
-// the engine's own time in place of the library's: `parse_time` reads
-// a date format, and every other function's time is converted.
+// timeModule is Starlark's time module, changed for the engine.
+//
+// It has no `now`, since expressions are hermetic and BUILD_TIME is
+// the only clock. Its times are the engine's own: `parse_time` reads
+// a date format, `from_timestamp` gives a time in UTC, and every other
+// function's time is converted.
 var timeModule = func() *starlarkstruct.Module {
 	members := make(starlark.StringDict, len(startime.Module.Members))
 	for name, value := range startime.Module.Members {
@@ -168,6 +302,9 @@ var timeModule = func() *starlarkstruct.Module {
 			continue
 		case "parse_time":
 			members[name] = starlark.NewBuiltin(name, builtinParseTime)
+			continue
+		case "from_timestamp":
+			members[name] = starlark.NewBuiltin(name, builtinFromTimestamp)
 			continue
 		}
 		if builtin, ok := value.(*starlark.Builtin); ok {
@@ -179,8 +316,9 @@ var timeModule = func() *starlarkstruct.Module {
 	return &starlarkstruct.Module{Name: "time", Members: members}
 }()
 
-// ownTimes wraps a function of Starlark's time module
-// so that a time it returns is the engine's.
+// ownTimes wraps a function of Starlark's time module.
+//
+// A time the function returns is then the engine's.
 func ownTimes(library *starlark.Builtin) *starlark.Builtin {
 	return starlark.NewBuiltin(library.Name(), func(
 		thread *starlark.Thread,
@@ -197,6 +335,25 @@ func ownTimes(library *starlark.Builtin) *starlark.Builtin {
 		}
 		return result, nil
 	})
+}
+
+// builtinFromTimestamp is time.from_timestamp, which gives a time in UTC.
+//
+// The library's gives a time in the machine's own zone, so a report
+// that wrote it would depend on the machine that built it.
+func builtinFromTimestamp(
+	thread *starlark.Thread,
+	fn *starlark.Builtin,
+	args starlark.Tuple,
+	kwargs []starlark.Tuple,
+) (starlark.Value, error) {
+	var seconds, nanoseconds int64
+	err := starlark.UnpackPositionalArgs(
+		"from_timestamp", args, kwargs, 1, &seconds, &nanoseconds)
+	if err != nil {
+		return nil, err
+	}
+	return Time(gotime.Unix(seconds, nanoseconds).UTC()), nil
 }
 
 // builtinParseTime is time.parse_time.
@@ -226,9 +383,12 @@ func builtinParseTime(
 	}
 	switch typed := spec.(type) {
 	case starlark.NoneType:
-		// The offset is the text's, so the location is not needed.
-		// Read in UTC, an offset is fixed rather than named after a zone
-		// that shares it, which would depend on the machine's own zone.
+		// RFC 3339 always gives an offset, so the time is at a fixed
+		// offset whatever the location, as s-reports reads it.
+		// Go would name the offset after the location, or after
+		// the machine's own zone, where the two agree.
+		// Read in UTC, a non-zero offset is never named,
+		// so %Z writes +0300 on every machine.
 		when, err := gotime.ParseInLocation(gotime.RFC3339, text, gotime.UTC)
 		if err != nil {
 			return nil, err

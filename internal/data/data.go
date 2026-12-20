@@ -286,8 +286,6 @@ func generic(raw any) starlark.Value {
 		return typed
 	case gotime.Time:
 		return expr.NewTime(typed)
-	case startime.Time:
-		return expr.NewTime(gotime.Time(typed))
 	case map[string]any:
 		return objectValue(typed)
 	case []any:
@@ -299,7 +297,7 @@ func generic(raw any) starlark.Value {
 		list.Freeze()
 		return list
 	case starlark.Value:
-		return typed
+		return expr.OwnTimes(typed)
 	}
 	return goReflect(raw)
 }
