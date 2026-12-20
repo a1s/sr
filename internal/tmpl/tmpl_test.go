@@ -211,6 +211,13 @@ func TestValidationRejects(test *testing.T) {
   layout pagesize="A4" { detail { field text="x" } }
 }`,
 			"is a predefined name"},
+		{"a parameter named like a module",
+			`report name="t" {
+  parameter "regex"
+  font "body" file="f.ttf" size=9
+  layout pagesize="A4" { detail { field text="x" } }
+}`,
+			"parameter 'regex' is a predefined name, a module, or a builtin"},
 		{"a group whose derived name collides",
 			`report name="t" {
   font "body" file="f.ttf" size=9

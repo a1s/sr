@@ -3,6 +3,7 @@
 ## [0.3.0] - 2026-12-19
 
 - Adopt latest documentation and validation templates from the Python project.
+- Add the `regex` module to Starlark expressions.
 - Use strftime directives for parsing datetimes as well as formatting.
 - Refuse datetime formats with wrong or missing strftime directives.
 - Use UTC for datetimes without timezone indication.

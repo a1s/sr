@@ -41,6 +41,7 @@ var PositionNames = []string{"VERTICAL_POSITION", "VERTICAL_SPACE"}
 var Predeclared = starlark.StringDict{
 	"math":     starmath.Module,
 	"time":     timeModule,
+	"regex":    regexModule,
 	"strftime": starlark.NewBuiltin("strftime", builtinStrftime),
 	"format":   starlark.NewBuiltin("format", builtinFormat),
 	"decimal":  starlark.NewBuiltin("decimal", builtinDecimal),
