@@ -37,9 +37,15 @@ type scopeContext struct {
 	varByName map[string]*varState
 	varOrder  []*varState
 
+	// record is the record that last entered the record loop,
+	// and nil until one has.
 	record     *expr.Record
 	itemNumber int
-	dataCount  int
+	// first is the first record, which THIS reads ahead until a record
+	// has entered the loop, and nil where there are no records:
+	// see doc/layout.md#before-the-first-record.
+	first     *expr.Record
+	dataCount int
 
 	reportCount int
 	pageCount   int
@@ -73,16 +79,33 @@ func newScopeContext(buildTime starlark.Value) *scopeContext {
 	}
 }
 
+// this is what THIS reads: the current record, or the first one
+// read ahead until a record has entered the loop.
+func (ctx *scopeContext) this() *expr.Record {
+	if ctx.record == nil {
+		return ctx.first
+	}
+	return ctx.record
+}
+
+// item is what ITEM_NUMBER reads: 1 while the first record is read ahead.
+func (ctx *scopeContext) item() int {
+	if ctx.record == nil && ctx.first != nil {
+		return 1
+	}
+	return ctx.itemNumber
+}
+
 // lookup resolves one name.
 func (ctx *scopeContext) lookup(name string) (starlark.Value, error) {
 	switch name {
 	case "THIS":
-		if ctx.record == nil {
-			return starlark.None, nil
+		if this := ctx.this(); this != nil {
+			return this, nil
 		}
-		return ctx.record, nil
+		return starlark.None, nil
 	case "ITEM_NUMBER":
-		return starlark.MakeInt(ctx.itemNumber), nil
+		return starlark.MakeInt(ctx.item()), nil
 	case "DATA_COUNT":
 		return starlark.MakeInt(ctx.dataCount), nil
 	case "REPORT_COUNT":
@@ -116,8 +139,8 @@ func (ctx *scopeContext) lookup(name string) (starlark.Value, error) {
 	if state, ok := ctx.varByName[name]; ok {
 		return state.acc.Value(), nil
 	}
-	if ctx.record != nil {
-		if value, err := ctx.record.Attr(name); err == nil && value != nil {
+	if this := ctx.this(); this != nil {
+		if value, err := this.Attr(name); err == nil && value != nil {
 			return value, nil
 		}
 		return nil, fmt.Errorf(
@@ -311,6 +334,79 @@ func (ctx *scopeContext) reset(scope tmpl.Scope, group string) error {
 		}
 	}
 	return nil
+}
+
+// begin seeds every variable from its init and folds the iter="report" ones,
+// once, before the title band is built.
+//
+// doc/expressions.md#iter-and-reset: the start of the report is every
+// variable's first reset, whatever its scope, and the reset of the first
+// page and the first column too. Each variable is seeded and then folded
+// before the next one is, in document order, so an init may read a variable
+// declared before it as that one stands once folded.
+func (ctx *scopeContext) begin() error {
+	for _, state := range ctx.varOrder {
+		state.acc.Reset()
+		if state.def.Init != nil {
+			value, err := ctx.eval(state.def.Init)
+			if err != nil {
+				return fmt.Errorf("variable %q init: %w", state.def.Name, err)
+			}
+			if err := state.acc.Fold(value); err != nil {
+				return fmt.Errorf("variable %q init: %w", state.def.Name, err)
+			}
+		}
+		if state.def.Iter != tmpl.ScopeReport {
+			continue
+		}
+		if err := ctx.fold(state); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// savedVar is one accumulator's state, to put back later.
+type savedVar struct {
+	state *varState
+	saved vars.State
+}
+
+// saveResets returns the state of every variable a group's break resets.
+func (ctx *scopeContext) saveResets(group string) []savedVar {
+	var out []savedVar
+	for _, state := range ctx.varOrder {
+		if state.def.Reset == tmpl.ScopeGroup && state.def.ResetGrp == group {
+			out = append(out, savedVar{state: state, saved: state.acc.Snapshot()})
+		}
+	}
+	return out
+}
+
+// fold is a band's variable folds, which an eject the band causes rolls back.
+//
+// doc/layout.md#rollback: the fold is undone before the eject, so the footers
+// of the page it leaves do not count it, and applied again after it,
+// evaluated afresh, so the band counts on the page it lands on.
+type fold struct {
+	ctx    *scopeContext
+	before varSnapshot
+	apply  func() error
+}
+
+// newFold applies a band's folds, and returns what rolls them back.
+func (ctx *scopeContext) newFold(apply func() error) (*fold, error) {
+	done := &fold{ctx: ctx, before: ctx.snapshotVars(), apply: apply}
+	return done, apply()
+}
+
+// undo rolls the fold back.
+func (done *fold) undo() { done.ctx.restoreVars(done.before) }
+
+// redo applies the fold again, evaluated afresh.
+func (done *fold) redo() error {
+	done.before = done.ctx.snapshotVars()
+	return done.apply()
 }
 
 // varSnapshot records every accumulator, so that a band which turns out

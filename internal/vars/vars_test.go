@@ -233,6 +233,40 @@ func TestReset(test *testing.T) {
 	}
 }
 
+// A footer built at a group break reads the variables the break reset
+// as the ended run left them, so a snapshot from before a reset is
+// put back after it, and the live state after that.
+func TestRestoreAcrossAReset(test *testing.T) {
+	for _, calc := range []tmpl.CalcMode{tmpl.CalcSum, tmpl.CalcList, tmpl.CalcSet} {
+		test.Run(calc.String(), func(test *testing.T) {
+			acc := New(calc)
+			fold(test, acc, starlark.MakeInt(1), starlark.MakeInt(2), starlark.MakeInt(3))
+			ended := acc.Snapshot()
+			endedValue := acc.Value().String()
+
+			acc.Reset()
+			fold(test, acc, starlark.MakeInt(7))
+			live := acc.Snapshot()
+			liveValue := acc.Value().String()
+
+			acc.Restore(ended)
+			if got := acc.Value().String(); got != endedValue {
+				test.Errorf("the ended run = %q, want %q", got, endedValue)
+			}
+			acc.Restore(live)
+			if got := acc.Value().String(); got != liveValue {
+				test.Errorf("the live run = %q, want %q", got, liveValue)
+			}
+			// A fold after a restore leaves both snapshots as they were.
+			fold(test, acc, starlark.MakeInt(8))
+			acc.Restore(ended)
+			if got := acc.Value().String(); got != endedValue {
+				test.Errorf("the ended run after a fold = %q, want %q", got, endedValue)
+			}
+		})
+	}
+}
+
 func TestChainRejectsANonSequence(test *testing.T) {
 	acc := New(tmpl.CalcChain)
 	if err := acc.Check(starlark.MakeInt(1)); err == nil {

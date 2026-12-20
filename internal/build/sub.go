@@ -148,8 +148,17 @@ func (eng *engine) runChild(child *engine, sub *tmpl.Subreport) error {
 	// page is closed, the child's pages follow it, and the host resumes
 	// on a fresh one. Appending is the splice, because everything the host
 	// has built so far is already before this point.
+	//
+	// Ending the host's page is an eject before the host band is placed,
+	// so the folds of every band not placed yet roll back around it,
+	// and the host's page is left out where nothing is drawn on it.
+	// See doc/layout.md#rollback and doc/layout.md#pages.
 	owner := eng.owner()
-	if err := eng.endPage(owner.frames.page, tmpl.EjectPage); err != nil {
+	rolled := eng.rolled(nil)
+	for index := len(rolled) - 1; index >= 0; index-- {
+		rolled[index].undo()
+	}
+	if _, err := eng.endPage(owner.frames.page, tmpl.EjectPage, true); err != nil {
 		return err
 	}
 	if !sub.OwnPageNo {
@@ -160,7 +169,15 @@ func (eng *engine) runChild(child *engine, sub *tmpl.Subreport) error {
 	if err := child.run(); err != nil {
 		return err
 	}
-	return eng.beginPage()
+	if err := eng.beginPage(true); err != nil {
+		return err
+	}
+	for _, one := range rolled {
+		if err := one.redo(); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // newChild builds the nested engine one invocation runs in.

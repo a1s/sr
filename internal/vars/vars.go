@@ -46,23 +46,32 @@ func New(calc tmpl.CalcMode) *Accumulator { return &Accumulator{calc: calc} }
 // Only list, set and chain do; everything else is constant memory.
 func (a *Accumulator) Retains() bool { return a.calc.Retains() }
 
-// State is a snapshot, taken so that a detail band which turns out not to fit
+// State is a snapshot, taken so that a band which turns out not to fit
 // can have its fold rolled back and reapplied after the eject.
+//
+// A footer built before anything of a new record is placed also puts back
+// a snapshot taken before a reset, so a state must stand on its own:
+// see doc/layout.md#what-a-header-or-footer-sees.
 type State struct {
-	acc    Accumulator
-	values int
+	acc Accumulator
 }
 
 // Snapshot records the accumulator's state.
+//
+// The retained values are capped at their length. A fold after Restore
+// then appends to an array of its own, and never over a value
+// that the live accumulator, or another snapshot, still holds.
 func (acc *Accumulator) Snapshot() State {
-	return State{acc: *acc, values: len(acc.values)}
+	state := State{acc: *acc}
+	state.acc.values = acc.values[:len(acc.values):len(acc.values)]
+	return state
 }
 
-// Restore undoes every fold since a snapshot.
+// Restore puts the accumulator back as a snapshot found it.
+//
+// It undoes every fold since the snapshot, and a reset too.
 func (acc *Accumulator) Restore(state State) {
-	values := acc.values[:state.values]
 	*acc = state.acc
-	acc.values = values
 }
 
 // Reset empties the accumulator.
