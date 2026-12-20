@@ -237,10 +237,12 @@ func TestReset(test *testing.T) {
 // as the ended run left them, so a snapshot from before a reset is
 // put back after it, and the live state after that.
 func TestRestoreAcrossAReset(test *testing.T) {
-	for _, calc := range []tmpl.CalcMode{tmpl.CalcSum, tmpl.CalcList, tmpl.CalcSet} {
+	calcs := []tmpl.CalcMode{tmpl.CalcSum, tmpl.CalcList, tmpl.CalcSet}
+	for _, calc := range calcs {
 		test.Run(calc.String(), func(test *testing.T) {
 			acc := New(calc)
-			fold(test, acc, starlark.MakeInt(1), starlark.MakeInt(2), starlark.MakeInt(3))
+			fold(test, acc,
+				starlark.MakeInt(1), starlark.MakeInt(2), starlark.MakeInt(3))
 			ended := acc.Snapshot()
 			endedValue := acc.Value().String()
 
@@ -262,6 +264,48 @@ func TestRestoreAcrossAReset(test *testing.T) {
 			acc.Restore(ended)
 			if got := acc.Value().String(); got != endedValue {
 				test.Errorf("the ended run after a fold = %q, want %q", got, endedValue)
+			}
+			acc.Restore(live)
+			if got := acc.Value().String(); got != liveValue {
+				test.Errorf("the live run after a fold = %q, want %q", got, liveValue)
+			}
+		})
+	}
+}
+
+// A fold after Restore appends in place, as any other fold does.
+//
+// A band that printwhen suppresses, an eject, and the lookahead at a group
+// title each put back every variable.  A fold that copied the retained values
+// after that made a list cost time in the square of the record count.
+// A state taken before the one put back still reads as it did.
+func TestAFoldAfterRestoreCopiesNothing(test *testing.T) {
+	for _, calc := range []tmpl.CalcMode{tmpl.CalcList, tmpl.CalcChain} {
+		test.Run(calc.String(), func(test *testing.T) {
+			value := starlark.Value(starlark.MakeInt(1))
+			if calc == tmpl.CalcChain {
+				value = starlark.NewList([]starlark.Value{value})
+			}
+			acc := New(calc)
+			for range 1000 {
+				fold(test, acc, value)
+			}
+			first := acc.Snapshot()
+			fold(test, acc, value)
+
+			copies := testing.AllocsPerRun(100, func() {
+				state := acc.Snapshot()
+				_ = acc.Fold(value)
+				acc.Restore(state)
+				_ = acc.Fold(value)
+				acc.Restore(state)
+			})
+			if copies > 0 {
+				test.Errorf("a rollback and a fold allocate %v times", copies)
+			}
+			acc.Restore(first)
+			if got := acc.Value().(*starlark.List).Len(); got != 1000 {
+				test.Errorf("the first state reads %d values, want 1000", got)
 			}
 		})
 	}
@@ -315,7 +359,7 @@ func TestOnlyThreeModesRetainValues(test *testing.T) {
 			}
 			fold(test, acc, starlark.MakeInt(index))
 		}
-		if got := len(acc.values); (got > 0) != retaining[calc] {
+		if got := len(acc.values()); (got > 0) != retaining[calc] {
 			test.Errorf("%s kept %d values after 100 folds", calc, got)
 		}
 	}
