@@ -413,3 +413,45 @@ func TestAWarningRaisedBeforeTheLoopNamesNoRecord(test *testing.T) {
 		test.Errorf("glyph warnings name records %q, want %q", got, want)
 	}
 }
+
+// resetMembers declares a variable for each of the record's own scopes.
+//
+// ir and dv hold the current record's number alone, since reset="item"
+// fires once for each record and reset="detail" once for each printed
+// detail band.  ds is seeded from init at each reset, so it is 100 plus
+// that number.  See doc/expressions.md#iter-and-reset.
+const resetMembers = `  variable "ir" expr="ITEM_NUMBER" calc="list" \
+    iter="item" reset="item"
+  variable "dv" expr="ITEM_NUMBER" calc="list" \
+    iter="detail" reset="detail"
+  variable "ds" expr="ITEM_NUMBER" calc="sum" \
+    iter="detail" reset="detail" init="100"
+`
+
+// A variable that resets with the record or its detail band holds
+// that record's fold alone.
+func TestItemAndDetailResetsFireForEachRecord(test *testing.T) {
+	src := loopTemplate(resetMembers, band("detail", "height=6",
+		said("'r%d %s %s %s' % (ITEM_NUMBER, ir, dv, ds)")))
+	doc := buildString(test, src, emptyRows(3))
+	wantPages(test, doc, [][]string{
+		{"r1 [1] [1] 101", "r2 [2] [2] 102", "r3 [3] [3] 103"},
+	})
+}
+
+// A band that moves to the next page takes its resets with it.
+//
+// The fifth record's band does not fit the first page, so its item and
+// detail folds roll back, and the resets they begin with roll back too:
+// the footer reads what the fourth record left.
+// See doc/layout.md#rollback.
+func TestARollbackPutsBackWhatAResetCleared(test *testing.T) {
+	src := loopTemplate(resetMembers,
+		band("footer", "height=6", said("'F %s %s %s' % (ir, dv, ds)"))+
+			band("detail", "height=20", said("'r%d %s' % (ITEM_NUMBER, ds)")))
+	doc := buildString(test, src, emptyRows(5))
+	wantPages(test, doc, [][]string{
+		{"r1 101", "r2 102", "r3 103", "r4 104", "F [4] [4] 104"},
+		{"r5 105", "F [5] [5] 105"},
+	})
+}

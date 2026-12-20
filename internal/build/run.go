@@ -372,9 +372,7 @@ func (eng *engine) consume(index int) error {
 		// variables iterate for that scope, then its title.
 		for level := breakLevel; level < len(eng.groups); level++ {
 			group := eng.groups[level]
-			groupFold, err := eng.ctx.newFold(func() error {
-				return eng.ctx.iterate(tmpl.ScopeGroup, group.Name)
-			})
+			groupFold, err := eng.ctx.newFold(tmpl.ScopeGroup, group.Name)
 			if err != nil {
 				return err
 			}
@@ -390,10 +388,9 @@ func (eng *engine) consume(index int) error {
 	}
 
 	// iter="item" folds once per record, whether or not its detail prints,
-	// which is what distinguishes it from iter="detail".
-	itemFold, err := eng.ctx.newFold(func() error {
-		return eng.ctx.iterate(tmpl.ScopeItem, "")
-	})
+	// which is what distinguishes it from iter="detail". reset="item" fires
+	// first, once per record too.
+	itemFold, err := eng.ctx.newFold(tmpl.ScopeItem, "")
 	if err != nil {
 		return err
 	}
@@ -705,7 +702,10 @@ func (eng *engine) lookahead(
 				break
 			}
 		}
-		if err := eng.ctx.iterate(tmpl.ScopeDetail, ""); err != nil {
+		if err := eng.ctx.enter(tmpl.ScopeItem); err != nil {
+			return 0, err
+		}
+		if err := eng.ctx.enter(tmpl.ScopeDetail); err != nil {
 			return 0, err
 		}
 		measured, err := eng.measureSection(detail, detailScopes, detailFrame, cap)
@@ -743,7 +743,7 @@ func (eng *engine) lookahead(
 // placeDetail iterates detail-scoped variables and places the band,
 // rolling the fold back around every eject before it is placed.
 //
-// itemFold is the record's iter="item" fold, which an eject before the band
+// itemFold is the record's item-scoped fold, which an eject before the band
 // is placed rolls back with the band's own: see doc/layout.md#rollback.
 func (eng *engine) placeDetail(sec *tmpl.Section, record int, itemFold *fold) error {
 	fr := eng.frames.frameOf[sec]
@@ -763,9 +763,7 @@ func (eng *engine) placeDetail(sec *tmpl.Section, record int, itemFold *fold) er
 
 	// Step 6 iterates variables before placing because
 	// the band's content usually depends on them.
-	detailFold, err := eng.ctx.newFold(func() error {
-		return eng.ctx.iterate(tmpl.ScopeDetail, "")
-	})
+	detailFold, err := eng.ctx.newFold(tmpl.ScopeDetail, "")
 	if err != nil {
 		return err
 	}
@@ -787,7 +785,7 @@ func (eng *engine) placeDetail(sec *tmpl.Section, record int, itemFold *fold) er
 		return merr
 	}
 	if !measured.printed {
-		// A band suppressed by printwhen does not iterate
+		// A band suppressed by printwhen does not fold or reset
 		// detail-scoped variables, but does advance ITEM_NUMBER.
 		detailFold.undo()
 		return nil

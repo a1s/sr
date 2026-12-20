@@ -275,6 +275,32 @@ func TestADeferralOnAPageLeftOutIsNeverSet(test *testing.T) {
 	})
 }
 
+// A deferral on a page left out is never evaluated.
+//
+// The header's second field prints only on the page that the host
+// resumes on after the first record's child, which is left out.
+// Its value cannot be evaluated, so the build fails if anything tries.
+func TestADeferralOnAPageLeftOutIsNeverEvaluated(test *testing.T) {
+	members := `  records { member "name" type="string" }`
+	src := pagesTemplate(members, notesLayout+`
+    detail height=6 {
+      eject when="REPORT_COUNT > 0"
+      field expr="'row %s' % name" left=0 top=0 height=6
+      subreport embedded="notes" seq=1 data="[{'n': 1}]"
+    }
+    header height=6 {
+      field expr="FINAL.PAGE_NUMBER // 0" evaltime="page" text="9" \
+            printwhen="name == 'a' and PAGE_NUMBER == 3" \
+            left=0 top=0 width=20 height=6
+    }
+`)
+	rows := []map[string]any{{"name": "a"}, {"name": "b"}}
+	doc := buildString(test, src, rows)
+	wantPages(test, doc, [][]string{
+		{"row a"}, {"note 1"}, {"row b"}, {"note 1"},
+	})
+}
+
 // With ownpageno, the page numbers of the host are its own.
 //
 // The page that the host resumes on after the last child is left out,

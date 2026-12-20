@@ -281,13 +281,17 @@ func (ctx *scopeContext) callWithFinal(
 	return prog.Call(ctx.thread, args)
 }
 
+// names says whether a variable's iter or reset, with its group, is a scope.
+func names(
+	have tmpl.Scope, haveGroup string, scope tmpl.Scope, group string,
+) bool {
+	return have == scope && (scope != tmpl.ScopeGroup || haveGroup == group)
+}
+
 // iterate folds every variable whose iter scope matches.
 func (ctx *scopeContext) iterate(scope tmpl.Scope, group string) error {
 	for _, state := range ctx.varOrder {
-		if state.def.Iter != scope {
-			continue
-		}
-		if scope == tmpl.ScopeGroup && state.def.IterGrp != group {
+		if !names(state.def.Iter, state.def.IterGrp, scope, group) {
 			continue
 		}
 		if err := ctx.fold(state); err != nil {
@@ -315,10 +319,7 @@ func (ctx *scopeContext) fold(state *varState) error {
 // seeding it with init where one is given.
 func (ctx *scopeContext) reset(scope tmpl.Scope, group string) error {
 	for _, state := range ctx.varOrder {
-		if state.def.Reset != scope {
-			continue
-		}
-		if scope == tmpl.ScopeGroup && state.def.ResetGrp != group {
+		if !names(state.def.Reset, state.def.ResetGrp, scope, group) {
 			continue
 		}
 		state.acc.Reset()
@@ -388,25 +389,81 @@ func (ctx *scopeContext) saveResets(group string) []savedVar {
 // doc/layout.md#rollback: the fold is undone before the eject, so the footers
 // of the page it leaves do not count it, and applied again after it,
 // evaluated afresh, so the band counts on the page it lands on.
+//
+// A nil fold changes no variable, and rolls nothing back.
 type fold struct {
-	ctx    *scopeContext
-	before varSnapshot
-	apply  func() error
+	ctx   *scopeContext
+	scope tmpl.Scope
+	group string
+	// changed is the variables the fold changes,
+	// and before is each one's state before it.
+	changed []*varState
+	before  []vars.State
 }
 
-// newFold applies a band's folds, and returns what rolls them back.
-func (ctx *scopeContext) newFold(apply func() error) (*fold, error) {
-	done := &fold{ctx: ctx, before: ctx.snapshotVars(), apply: apply}
-	return done, apply()
+// newFold applies the folds of a scope, and returns what rolls them back.
+//
+// A record's item and detail scopes begin with their resets: a variable that
+// resets there is seeded again before the scope's variables fold, so the undo
+// puts back the value it had before the reset too. A group's resets are not
+// part of its fold, since every group of a break resets before any of them
+// folds. See doc/expressions.md#iter-and-reset.
+//
+// Only the variables the fold changes are recorded. Where there are none,
+// the fold is nil, so a scope that no variable names costs nothing.
+func (ctx *scopeContext) newFold(
+	scope tmpl.Scope, group string,
+) (*fold, error) {
+	resets := scope != tmpl.ScopeGroup
+	var changed []*varState
+	for _, state := range ctx.varOrder {
+		def := state.def
+		if names(def.Iter, def.IterGrp, scope, group) ||
+			resets && names(def.Reset, def.ResetGrp, scope, group) {
+			changed = append(changed, state)
+		}
+	}
+	if changed == nil {
+		return nil, nil
+	}
+	done := &fold{ctx: ctx, scope: scope, group: group, changed: changed}
+	return done, done.redo()
+}
+
+// enter resets and folds the variables of a record's item or detail scope.
+//
+// It is what a fold of the scope applies, for a caller that puts every
+// variable back itself.
+func (ctx *scopeContext) enter(scope tmpl.Scope) error {
+	if err := ctx.reset(scope, ""); err != nil {
+		return err
+	}
+	return ctx.iterate(scope, "")
 }
 
 // undo rolls the fold back.
-func (done *fold) undo() { done.ctx.restoreVars(done.before) }
+func (done *fold) undo() {
+	if done == nil {
+		return
+	}
+	for index, state := range done.changed {
+		state.acc.Restore(done.before[index])
+	}
+}
 
 // redo applies the fold again, evaluated afresh.
 func (done *fold) redo() error {
-	done.before = done.ctx.snapshotVars()
-	return done.apply()
+	if done == nil {
+		return nil
+	}
+	done.before = done.before[:0]
+	for _, state := range done.changed {
+		done.before = append(done.before, state.acc.Snapshot())
+	}
+	if done.scope == tmpl.ScopeGroup {
+		return done.ctx.iterate(done.scope, done.group)
+	}
+	return done.ctx.enter(done.scope)
 }
 
 // varSnapshot records every accumulator, so that a band which turns out

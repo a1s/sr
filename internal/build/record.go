@@ -206,13 +206,8 @@ func (eng *engine) dropPage() {
 		eng.out.Pages = pages[:count-1]
 	}
 	eng.doc.outlineXrefs = eng.doc.outlineXrefs[:sheet.xrefs]
-	kept := eng.doc.bands[:0]
-	for _, band := range eng.doc.bands {
-		if band.page != sheet.page {
-			kept = append(kept, band)
-		}
-	}
-	eng.doc.bands = kept
+	eng.doc.bands = withoutPage(eng.doc.bands, sheet.page,
+		func(band bandSite) *printout.Page { return band.page })
 	for _, part := range chain {
 		part.dropDeferrals(sheet.page)
 	}
@@ -241,12 +236,24 @@ func (eng *engine) dropPage() {
 // dropDeferrals forgets every deferral placed on a page that is left out.
 func (eng *engine) dropDeferrals(page *printout.Page) {
 	for scope, waiting := range eng.pending {
-		kept := waiting[:0]
-		for _, deferred := range waiting {
-			if deferred.page != page {
-				kept = append(kept, deferred)
-			}
-		}
-		eng.pending[scope] = kept
+		eng.pending[scope] = withoutPage(waiting, page,
+			func(deferred *deferral) *printout.Page { return deferred.page })
 	}
+}
+
+// withoutPage removes the items on a page from the end of a list.
+//
+// A band or a deferral notes the page it is placed on, which is
+// always the last page opened. So the items on the page being built are
+// at the end of each list, and the items before them are not examined.
+// The items removed are cleared, so that the list does not keep them.
+func withoutPage[Item any](
+	items []Item, page *printout.Page, pageOf func(Item) *printout.Page,
+) []Item {
+	end := len(items)
+	for end > 0 && pageOf(items[end-1]) == page {
+		end--
+	}
+	clear(items[end:])
+	return items[:end]
 }
