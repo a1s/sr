@@ -97,11 +97,14 @@ func TestABadRegexArgumentNamesTheFunction(test *testing.T) {
 			"regex.extract() wants a string text, got NoneType"},
 		{"regex.replace('a', 'a', 1)",
 			"regex.replace() wants a string replacement, got int"},
-		{"regex.escape(['a'])", "regex.escape() wants a string text, got list"},
+		{"regex.escape(['a'])",
+			"regex.escape() wants a string text, got list"},
 		{"regex.split('(?=,)', 'a,b')",
 			"regex.split(): lookahead is not available," +
 				` at offset 0 of the pattern "(?=,)"`},
-		// A pattern is checked before the replacement.
+		// A pattern is checked before the text and the replacement.
+		{"regex.test('(', None)",
+			`regex.test(): missing ), at offset 0 of the pattern "("`},
 		{"regex.replace('(', 'a', 1)",
 			`regex.replace(): missing ), at offset 0 of the pattern "("`},
 		{"regex.replace('(a)', 'zzz', '$2')",
@@ -121,8 +124,10 @@ func TestABadRegexArgumentNamesTheFunction(test *testing.T) {
 	}
 }
 
-// A pattern and a replacement are checked on every call, so a template
-// with a wrong one fails on its first record, whatever the text.
+// A pattern and a replacement are checked on every call.
+//
+// A template with a wrong one fails on its first record, whatever
+// the text.
 func TestARegexIsCheckedEvenWithoutAMatch(test *testing.T) {
 	cases := []struct{ source, want string }{
 		{"regex.test('(?=a)', '')", "regex.test(): lookahead"},
@@ -160,11 +165,14 @@ func TestTheRegexModuleIsInScope(test *testing.T) {
 		{"str(regex.test)", `"<built-in function test>"`},
 		{"type(regex)", `"module"`},
 		{"sorted(dir(regex))",
-			`["escape", "extract", "extract_all", "replace", "split", "test"]`},
+			`["escape", "extract", "extract_all",` +
+				` "replace", "split", "test"]`},
 	}
 	for _, testCase := range cases {
-		if got := eval(test, testCase.source, nil); got.String() != testCase.want {
-			test.Errorf("%s = %s, want %s", testCase.source, got, testCase.want)
+		got := eval(test, testCase.source, nil)
+		if got.String() != testCase.want {
+			test.Errorf("%s = %s, want %s",
+				testCase.source, got, testCase.want)
 		}
 	}
 }
@@ -175,10 +183,10 @@ func TestRegexIsReserved(test *testing.T) {
 	}
 }
 
-// regexCase is one case of testdata/regex-answers.jsonl,
-// with the answer Go's regexp gave it.
+// regexCase is one case of testdata/regex-answers.jsonl.
 //
-// s-reports recorded the file, as tests/unit/regex_go/answers.jsonl,
+// It holds the answer Go's regexp gave the case. s-reports
+// recorded the file, as tests/unit/regex_go/answers.jsonl,
 // by running its cases through Go's regexp. This engine wraps that
 // regexp, so the matches agree by construction. What the cases still
 // test here is the check, which must take every pattern Go was asked
@@ -207,11 +215,10 @@ func (item regexCase) key() string {
 		[]string{item.Kind, item.Pattern, item.Text, replacement}, "\x00")
 }
 
-// knownRegexDifferences are the cases where the module's answer
-// is not Go's, by their key, with the module's answer.
+// knownRegexDifferences are the module's answers that are not Go's.
 //
-// They differ in what the module does with the matches,
-// not in what a pattern matches.
+// Each is under its case's key. They differ in what the module does
+// with the matches, not in what a pattern matches.
 var knownRegexDifferences = map[string]string{
 	// An empty text is one piece. Go's Split gives none
 	// when the pattern is empty, and one when it is not.
@@ -330,7 +337,8 @@ func TestEveryRegexAnswerIsGos(test *testing.T) {
 		}
 		answer, err := moduleAnswer(item)
 		if err != nil {
-			test.Errorf("%s %q %q: %v", item.Kind, item.Pattern, item.Text, err)
+			test.Errorf("%s %q %q: %v",
+				item.Kind, item.Pattern, item.Text, err)
 			continue
 		}
 		if known, ok := knownRegexDifferences[item.key()]; ok {

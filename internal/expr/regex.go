@@ -149,6 +149,8 @@ func regexEscape(
 // into the value it points at, and checked by the caller.
 // The order of the checks is the order of the arguments,
 // so a call wrong in two ways is said to be wrong in the first.
+// The pattern is compiled before the text is looked at,
+// so a refused pattern gives the same error on every record.
 func patternAndText(
 	function string,
 	args starlark.Tuple,
@@ -168,10 +170,6 @@ func patternAndText(
 	if err != nil {
 		return nil, "", err
 	}
-	text, err := stringArgument(function, "text", givenText)
-	if err != nil {
-		return nil, "", err
-	}
 	pattern, err := regex.Compile(spelled)
 	if err != nil {
 		var refusal *regex.Refusal
@@ -184,11 +182,17 @@ func patternAndText(
 		return nil, "", fmt.Errorf("regex.%s(): %v, in the pattern %s",
 			function, err, starlark.String(spelled))
 	}
+	text, err := stringArgument(function, "text", givenText)
+	if err != nil {
+		return nil, "", err
+	}
 	return pattern, text, nil
 }
 
-// stringArgument returns an argument that must be a string,
-// or an error that names the function, the argument, and its type.
+// stringArgument returns an argument that must be a string.
+//
+// For any other value, the error names the function, the argument,
+// and the value's type.
 func stringArgument(
 	function, argument string,
 	value starlark.Value,

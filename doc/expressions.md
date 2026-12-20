@@ -609,8 +609,8 @@ A pattern may not hold:
   follow such a part;
 - a count above 1000, or counts along nested repetitions whose product
   is above 1000, where a range counts its upper bound, `{n,}` counts `n`,
-  and `*`, `+`, and `?` do not count, so `(a{10}){100}` is taken and
-  `(a{10}){101}` is not;
+  and `*`, `+`, `?`, and `{0,}` do not count, so `(a{10}){100}` is taken
+  and `(a{10}){101}` is not;
 - groups nested more than 100 deep;
 - a `\x` that names a surrogate or a code point above 10FFFF.
 

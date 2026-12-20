@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -62,6 +63,10 @@ func TestARefusedConstructSaysWhatAndWhere(test *testing.T) {
 		{`a*+`, "nested repetition operator", 2},
 		{`a{2}+`, "nested repetition operator", 4},
 		{`x{2}{3}`, "nested repetition operator", 4},
+		// A { after a repetition that begins no count is a bare brace.
+		{`a*{`, `must be written \{`, 2},
+		{`x{2}{x`, `must be written \{`, 4},
+		{`a{2}{,3}`, `must be written \{`, 4},
 		{`(?(1)a|b)`, "conditionals are not available", 0},
 		{`(?#note)`, "comments are not available", 0},
 		{`(?x)a`, "flag x is not available", 2},
@@ -81,6 +86,7 @@ func TestARefusedConstructSaysWhatAndWhere(test *testing.T) {
 		{`\Qa\E`, "use regex.escape", 0},
 		{`[[:alpha:]]`, "a [ inside a class", 1},
 		{`[a[]`, "a [ inside a class", 2},
+		{`[!-[]`, "a [ inside a class", 3},
 		{`\pL`, "written in braces", 0},
 		{`\p{Greek}`, "no general category 'Greek'", 0},
 		{`\p{Letter}`, "takes a short name", 0},
@@ -107,12 +113,17 @@ func TestARefusedConstructSaysWhatAndWhere(test *testing.T) {
 		{`a{1,2`, `must be written \{`, 1},
 		{`[\d-z]`, "a - inside a class", 3},
 		{`[a-c-e]`, "a - inside a class", 4},
+		{`[!--a]`, "a - inside a class", 3},
 		{`[a-\d]`, "a range cannot end in a class", 1},
 		{`[z-a]`, "ends are reversed", 1},
 		// \t is 09, below !, whatever the letter t is.
 		{`[!-\t]`, "ends are reversed", 1},
 		{`[\x{10}-\a]`, "ends are reversed", 1},
 		{`[a\b]`, `\b inside a class`, 2},
+		{`[\B]`, `\B inside a class`, 1},
+		{`[\A]`, `\A inside a class`, 1},
+		{`[\z]`, `\z inside a class`, 1},
+		{`[\Z]`, `\Z inside a class`, 1},
 		{`a{3,2}`, "range is reversed", 1},
 		{`(?P<n>a)(?P<n>b)`, "group name n is used twice", 8},
 		{`(?P<n>a)(?<n>b)`, "group name n is used twice", 8},
@@ -125,6 +136,8 @@ func TestARefusedConstructSaysWhatAndWhere(test *testing.T) {
 		{`(a`, "missing )", 0},
 		{`a)`, "unexpected )", 1},
 		{`[a`, "missing ]", 0},
+		{`[a-`, "missing ]", 0},
+		{`[!--`, "missing ]", 0},
 		{`[]`, "missing ]", 0},
 		{`[^]`, "missing ]", 0},
 		{`\x{110000}`, "above 10FFFF", 0},
@@ -170,6 +183,8 @@ func TestCountsAndNestingUpToTheLimitsAreTaken(test *testing.T) {
 		"(a*b){1000}",
 		"(a+){1000}",
 		"(a{400,}){2}",
+		"(a{0,}b){1000}",
+		"((a{1000}){0}b){2}",
 		strings.Repeat("(", 100) + strings.Repeat(")", 100),
 	} {
 		compiled(test, pattern)
@@ -184,6 +199,10 @@ func TestCountsAndNestingPastTheLimitsAreRefused(test *testing.T) {
 		{"((a{10}){10}){11}", "multiply past 1000"},
 		{"(a{2,1000}){2}", "multiply past 1000"},
 		{"(a{600,}){2}", "multiply past 1000"},
+		// {0,} does not count, as * does not: it does not hide
+		// the counts inside it.
+		{"((a{1000}){0,}b){2}", "multiply past 1000"},
+		{"(?:(?:a{600}){0,}b){2}", "multiply past 1000"},
 		{strings.Repeat("(", 101) + strings.Repeat(")", 101),
 			"more than 100 deep"},
 	}
@@ -205,8 +224,10 @@ func TestARefusalIsKeptLikeAPattern(test *testing.T) {
 	}
 }
 
-// Go's regexp reads a count with a leading zero as literal text,
-// so the check spells it without one.
+// A count with a leading zero is a count.
+//
+// Go's regexp reads such a count as literal text, so the check spells
+// it without leading zeros.
 func TestACountWithALeadingZeroIsACount(test *testing.T) {
 	cases := []struct {
 		pattern, text string
@@ -241,6 +262,7 @@ func TestATakenConstructMatches(test *testing.T) {
 		{"[-a]", "-"},
 		{`[\w-]`, "-"},
 		{"[]-a]", "^"},
+		{"[!--]", ","},
 		{"[a&&b]", "&"},
 		{"[a~~b]", "~"},
 		{"[a||b]", "|"},
@@ -340,16 +362,43 @@ func TestCaseFoldingIsUnicodeSimpleFolding(test *testing.T) {
 		{"(?i)" + sigma, capitalSigma, true},
 		{"(?i)" + micro, mu, true},
 		{"(?i)" + sCaron, capitalSCaron, true},
-		// Simple folding: the dotless i, the dotted I, and the long
-		// ligatures fold with nothing, whatever full folding says.
+		// Simple folding: the dotless i and the dotted I fold with
+		// nothing, whatever full folding says.
 		{"(?i)i", dotlessI, false},
 		{"(?i)I", dotlessI, false},
 		{"(?i)i", dottedI, false},
-		{"(?i)\u0390", "\u1FD3", false},
-		{"(?i)\u03B0", "\u1FE3", false},
-		{"(?i)\uFB05", "\uFB06", false},
 		{"(?i)ss", sharpS, false},
 	})
+}
+
+// Three pairs fold together by the Unicode version Go has.
+//
+// Their full foldings are the same, and Unicode 15.1 gave them simple
+// foldings too. Go's tables are older, so the pairs fold together
+// only when Go moves to 15.1 or later.
+func TestFoldingFollowsGosUnicodeVersion(test *testing.T) {
+	for _, pair := range [][2]rune{
+		{0x0390, 0x1FD3},
+		{0x03B0, 0x1FE3},
+		{0xFB05, 0xFB06},
+	} {
+		checkTests(test, []matchCase{{
+			"(?i)" + string(pair[0]),
+			string(pair[1]),
+			foldTogether(pair[0], pair[1]),
+		}})
+	}
+}
+
+// foldTogether reports whether two code points fold together.
+func foldTogether(first, second rune) bool {
+	point := unicode.SimpleFold(first)
+	for ; point != first; point = unicode.SimpleFold(point) {
+		if point == second {
+			return true
+		}
+	}
+	return false
 }
 
 func TestAClassFoldsItemByItem(test *testing.T) {
@@ -379,8 +428,9 @@ func TestAClassFoldsItemByItem(test *testing.T) {
 	})
 }
 
-// span is a match as its text, and where it starts and ends,
-// in code points.
+// span is a match as its text, and where it starts and ends.
+//
+// The offsets count code points.
 type span struct {
 	text       string
 	start, end int
@@ -391,7 +441,8 @@ func TestMatchesFollowGosRuleForEmptyOnes(test *testing.T) {
 		pattern, text string
 		want          []span
 	}{
-		{"x*", "abxd", []span{{"", 0, 0}, {"", 1, 1}, {"x", 2, 3}, {"", 4, 4}}},
+		{"x*", "abxd",
+			[]span{{"", 0, 0}, {"", 1, 1}, {"x", 2, 3}, {"", 4, 4}}},
 		{"|a", "aa", []span{{"", 0, 0}, {"", 1, 1}, {"", 2, 2}}},
 		{"a|", "aa", []span{{"a", 0, 1}, {"a", 1, 2}}},
 		{"a*?", "aa", []span{{"", 0, 0}, {"", 1, 1}, {"", 2, 2}}},
@@ -399,10 +450,12 @@ func TestMatchesFollowGosRuleForEmptyOnes(test *testing.T) {
 		{"", capitalSCaron + "a", []span{{"", 0, 0}, {"", 1, 1}, {"", 2, 2}}},
 		{"(?m)^", "a\nb\n", []span{{"", 0, 0}, {"", 2, 2}, {"", 4, 4}}},
 		{"(?m)$", "a\nb\n", []span{{"", 1, 1}, {"", 3, 3}, {"", 4, 4}}},
-		{`\b`, "ab cd", []span{{"", 0, 0}, {"", 2, 2}, {"", 3, 3}, {"", 5, 5}}},
+		{`\b`, "ab cd",
+			[]span{{"", 0, 0}, {"", 2, 2}, {"", 3, 3}, {"", 5, 5}}},
 		{`\B`, "ab cd", []span{{"", 1, 1}, {"", 4, 4}}},
 		{"a{2,3}", "aaaaaaa", []span{{"aaa", 0, 3}, {"aaa", 3, 6}}},
-		{"a{2,3}?", "aaaaaaa", []span{{"aa", 0, 2}, {"aa", 2, 4}, {"aa", 4, 6}}},
+		{"a{2,3}?", "aaaaaaa",
+			[]span{{"aa", 0, 2}, {"aa", 2, 4}, {"aa", 4, 6}}},
 	}
 	for _, testCase := range cases {
 		var got []span

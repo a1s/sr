@@ -30,9 +30,12 @@ const (
 	surrogateLast  = 0xDFFF
 )
 
-// The limits of a pattern: the largest repetition count, and the largest
-// product of counts along a nesting path, which is Go's limit, and how deep
-// groups may nest, which is well under the limits of Go and Python.
+// The limits of a pattern.
+//
+// mostCount is the largest repetition count, and the largest
+// product of counts along a nesting path, which is Go's limit.
+// mostDepth is how deep groups may nest, which is well
+// under the limits of Go and Python.
 const (
 	mostCount = 1000
 	mostDepth = 100
@@ -45,8 +48,7 @@ const pastEnd rune = -1
 type Refusal struct {
 	// Message says what is wrong, without the pattern.
 	Message string
-	// Offset is the code point of the pattern the refused construct
-	// begins at.
+	// Offset is where the refused construct begins, in code points.
 	Offset int
 }
 
@@ -312,8 +314,7 @@ var categories = func() map[string]bool {
 	return names
 }()
 
-// controlEscapes are the escapes that stand for a control character,
-// and the character each one stands for.
+// controlEscapes are the escapes for control characters, by letter.
 var controlEscapes = map[rune]rune{
 	'a': '\a',
 	'f': '\f',
@@ -323,8 +324,9 @@ var controlEscapes = map[rune]rune{
 	'v': '\v',
 }
 
-// refusedEscapes say why a backslash and a letter are refused,
-// where the dialect has another spelling for what they mean.
+// refusedEscapes say why an escape is refused, by its letter.
+//
+// Each is an escape that the dialect has another spelling for.
 var refusedEscapes = map[rune]string{
 	'Q': `\Q...\E is not available; use regex.escape`,
 	'E': `\Q...\E is not available; use regex.escape`,
@@ -334,8 +336,10 @@ var refusedEscapes = map[rune]string{
 	'N': `\N is not available; write \x{...}`,
 }
 
-// refusedGroups say why a group construct is refused, by what follows
-// its (?. A longer opening comes before a shorter one it starts with.
+// refusedGroups say why a group construct is refused.
+//
+// Each is found by what follows its (?. A longer opening comes before
+// a shorter one that it starts with.
 var refusedGroups = []struct{ opening, reason string }{
 	{"<=", "lookbehind is not available"},
 	{"<!", "lookbehind is not available"},
@@ -354,8 +358,10 @@ const (
 	refusedFlags = "xaLuU"
 )
 
-// Two refusals: a brace that is not a count,
-// and a loop whose body can match empty text.
+// The messages of two refusals.
+//
+// notACount is for a brace that does not begin a count. emptyLoop is
+// for a loop whose body can match empty text.
 const (
 	notACount = `a { that does not begin a count must be written \{`
 	emptyLoop = "a part that can match empty text cannot be repeated" +
@@ -367,8 +373,7 @@ const (
 type part struct {
 	// nullable is whether the part can match empty text.
 	nullable bool
-	// weight is the largest product of brace counts along any
-	// nesting path in the part.
+	// weight is the largest product of counts along a nesting path.
 	weight int
 }
 
@@ -385,11 +390,11 @@ type respelling struct {
 	text       string
 }
 
-// checker reads a pattern by recursive descent,
-// refusing what the dialect refuses.
+// checker reads a pattern by recursive descent.
 //
-// A refusal stops the read with a panic of a *Refusal,
-// which check recovers. Nothing else in the checker panics.
+// It refuses what the dialect refuses. A refusal stops the read
+// with a panic of a *Refusal, which check recovers.
+// Nothing else in the checker panics.
 type checker struct {
 	pattern []rune
 	// at is the code point being read.
@@ -398,8 +403,10 @@ type checker struct {
 	names map[string]bool
 	// depth is how many groups are open at the code point being read.
 	depth int
-	// respellings are the counts written with leading zeros. Go's regexp
-	// reads such a count as literal text, so it gets the count without.
+	// respellings are the counts written with leading zeros.
+	//
+	// Go's regexp reads such a count as literal text, so it gets
+	// the count without them.
 	respellings []respelling
 }
 
@@ -569,7 +576,8 @@ func (reader *checker) flagsAhead(start int) (int, rune, bool) {
 			turningOn = false
 		case strings.ContainsRune(flagLetters, char):
 			if seen[char] {
-				panic(refuse(index, fmt.Sprintf("flag %c is given twice", char)))
+				panic(refuse(index,
+					fmt.Sprintf("flag %c is given twice", char)))
 			}
 			seen[char] = true
 			if !turningOn {
@@ -599,23 +607,17 @@ func (reader *checker) flagsAhead(start int) (int, rune, bool) {
 	return index, reader.pattern[index], true
 }
 
-// isRepetition reports whether a code point begins a repetition,
-// or would if a count followed it.
-func isRepetition(char rune) bool {
-	return char == '*' || char == '+' || char == '?' || char == '{'
-}
-
 // repetition reads the repetition after an atom, if there is one.
 //
 // An atom that can match empty text may repeat at most once, as with
 // ? or {0,1}. Past that, Python's re stops a loop at the first turn
 // that matches empty and Go's regexp does not, so the two would match
-// different text.
+// different text. A { that begins no count is for atom to refuse.
 func (reader *checker) repetition(atom part) part {
-	char := reader.peek(0)
-	if !isRepetition(char) {
+	if !reader.repeatsHere() {
 		return atom
 	}
+	char := reader.peek(0)
 	start := reader.at
 	low, high := 0, -1
 	switch char {
@@ -635,9 +637,10 @@ func (reader *checker) repetition(atom part) part {
 	}
 	repeated := part{nullable: low == 0 || atom.nullable, weight: atom.weight}
 	if char == '{' {
+		// Go's regexp counts {0,} as it counts *: not at all.
 		bound := high
 		if bound < 0 {
-			bound = low
+			bound = max(low, 1)
 		}
 		repeated.weight = bound * atom.weight
 		if repeated.weight > mostCount {
@@ -648,7 +651,7 @@ func (reader *checker) repetition(atom part) part {
 	if (high < 0 || high > 1) && atom.nullable {
 		panic(refuse(start, emptyLoop))
 	}
-	if isRepetition(reader.peek(0)) {
+	if reader.repeatsHere() {
 		panic(refuse(reader.at, "nested repetition operator"))
 	}
 	return repeated
@@ -697,8 +700,10 @@ func (reader *checker) count() (int, int) {
 	return low, high
 }
 
-// countValue returns the number ASCII digits spell,
-// or one past the most a count may be if they spell more.
+// countValue returns the number that ASCII digits spell.
+//
+// A number above the largest count is one past it,
+// so that it cannot overflow.
 func countValue(digits []rune) int {
 	value := 0
 	for _, digit := range digits {
@@ -707,9 +712,10 @@ func countValue(digits []rune) int {
 	return value
 }
 
-// repeatsHere reports whether a repetition begins at the code point
-// being read. A { counts when a digit follows it. Whether it is
-// a whole count is for count to say.
+// repeatsHere reports whether a repetition begins where the read is.
+//
+// A { counts when a digit follows it.
+// Whether it is a whole count is for count to say.
 func (reader *checker) repeatsHere() bool {
 	char := reader.peek(0)
 	if char == '{' {
@@ -827,7 +833,8 @@ func (reader *checker) hexEscape(start int) rune {
 		}
 		reader.at = closing + 1
 	} else {
-		digits = reader.pattern[reader.at:min(reader.at+2, len(reader.pattern))]
+		end := min(reader.at+2, len(reader.pattern))
+		digits = reader.pattern[reader.at:end]
 		if len(digits) != 2 || !allHex(digits) {
 			panic(refuse(start, `a \x needs two hex digits`))
 		}
@@ -922,13 +929,7 @@ func (reader *checker) class() {
 			reader.at++
 			return
 		}
-		if char == '[' {
-			panic(refuse(reader.at, `a [ inside a class must be written \[`))
-		}
-		if char == '-' && !first && reader.peek(1) != ']' {
-			panic(refuse(reader.at,
-				`a - inside a class must be first, last, or written \-`))
-		}
+		reader.classPlace(first)
 		itemStart := reader.at
 		low, isSet := reader.classAtom()
 		first = false
@@ -938,6 +939,7 @@ func (reader *checker) class() {
 		after := reader.peek(1)
 		if reader.peek(0) == '-' && after != ']' && after != pastEnd {
 			reader.at++
+			reader.classPlace(false)
 			high, highIsSet := reader.classAtom()
 			if highIsSet {
 				panic(refuse(itemStart, "a range cannot end in a class"))
@@ -949,9 +951,28 @@ func (reader *checker) class() {
 	}
 }
 
+// classPlace refuses a [ or a - that a class does not take where it is.
+//
+// A [ must be escaped. A - must be first, last, or escaped, and
+// the end of the pattern does not make it last: that is a missing ].
+func (reader *checker) classPlace(first bool) {
+	switch reader.peek(0) {
+	case '[':
+		panic(refuse(reader.at, `a [ inside a class must be written \[`))
+	case '-':
+		after := reader.peek(1)
+		if !first && after != ']' && after != pastEnd {
+			panic(refuse(reader.at,
+				`a - inside a class must be first, last, or written \-`))
+		}
+	}
+}
+
 // classAtom reads one character, or one escape, inside a class.
 //
 // It returns the character, and whether the escape is a set instead.
+// An escape for a place, such as \b or \z, is refused: a class holds
+// characters.
 func (reader *checker) classAtom() (rune, bool) {
 	char := reader.peek(0)
 	start := reader.at
@@ -959,8 +980,9 @@ func (reader *checker) classAtom() (rune, bool) {
 	if char != '\\' {
 		return char, false
 	}
-	if reader.peek(0) == 'b' {
-		panic(refuse(start, `\b inside a class is not available`))
+	if place := reader.peek(0); strings.ContainsRune("bBAzZ", place) {
+		panic(refuse(start,
+			fmt.Sprintf(`\%c inside a class is not available`, place)))
 	}
 	return reader.escaped(start)
 }
@@ -996,8 +1018,10 @@ func hexValue(digit rune) int {
 	return -1
 }
 
-// validName reports whether a group name is ASCII letters, digits,
-// and underscores, and does not start with a digit.
+// validName reports whether a text is a valid group name.
+//
+// A name is ASCII letters, digits, and underscores, and does not start
+// with a digit.
 func validName(name string) bool {
 	if name == "" || isDigit(rune(name[0])) {
 		return false
@@ -1010,8 +1034,9 @@ func validName(name string) bool {
 	return true
 }
 
-// quoted returns a name in quotes, as Python's repr writes a string,
-// so that a refusal reads as the one s-reports gives.
+// quoted returns a name in quotes, as Python's repr writes a string.
+//
+// A refusal then reads as the one s-reports gives.
 func quoted(name string) string {
 	quote := '\''
 	if strings.ContainsRune(name, '\'') && !strings.ContainsRune(name, '"') {
