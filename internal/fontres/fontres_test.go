@@ -576,6 +576,82 @@ func TestCollectionWithoutTheDeclaredStyle(test *testing.T) {
 	}
 }
 
+// The first face of a collection is the answer when no face has
+// the declared style, so if it does not open, the font is refused.
+//
+// To take the next face that opens would set the report
+// in a style nobody asked for, with nothing to show it.
+func TestADamagedFirstFaceIsNotReplacedByTheNext(test *testing.T) {
+	const bad = "the hmtx table holds 4 bytes"
+	for _, item := range []struct {
+		name    string
+		faces   []string
+		damaged int
+		bold    bool
+		italic  bool
+		index   int
+		refused bool
+	}{
+		{"the declared style is the damaged face's",
+			[]string{"Go-Regular.ttf", "Go-Bold.ttf"}, 0, false, false, 0, true},
+		{"no face has the declared style",
+			[]string{"Go-Regular.ttf", "Go-Bold.ttf"}, 0, false, true, 0, true},
+		{"another face has the declared style",
+			[]string{"Go-Regular.ttf", "Go-Bold.ttf"}, 0, true, false, 1, false},
+		{"a good copy of the declared style comes later",
+			[]string{"Go-Regular.ttf", "Go-Bold.ttf", "Go-Regular.ttf"},
+			0, false, false, 2, false},
+		{"the damaged face is not the first",
+			[]string{"Go-Regular.ttf", "Go-Bold.ttf"}, 1, true, false, 0, false},
+	} {
+		raw := buildCollection(test, item.faces...)
+		shortenedIn(test, raw, item.damaged, "hmtx")
+
+		dir := test.TempDir()
+		err := os.WriteFile(filepath.Join(dir, "Go.ttc"), raw, 0o644)
+		if err != nil {
+			test.Fatal(err)
+		}
+		for source, request := range map[string]Request{
+			"file": {File: "Go.ttc"},
+			"data": {Data: "Go"},
+		} {
+			test.Run(item.name+"/"+source, func(test *testing.T) {
+				resolver := NewResolver(dir, true)
+				resolver.Blob = func(string) ([]byte, bool) { return raw, true }
+				request.Name, request.Size = "body", 9
+				request.Bold, request.Italic = item.bold, item.italic
+
+				face, err := resolver.Resolve(request)
+				if item.refused {
+					if err == nil {
+						test.Fatalf("face %d answered, want a refusal",
+							face.FaceIndex())
+					}
+					if !strings.Contains(err.Error(), bad) {
+						test.Errorf("%v, want the damage named", err)
+					}
+					return
+				}
+				if err != nil {
+					test.Fatal(err)
+				}
+				if face.FaceIndex() != item.index {
+					test.Errorf("face index %d, want %d",
+						face.FaceIndex(), item.index)
+				}
+			})
+		}
+	}
+}
+
+// shortenedIn cuts a table of one face of a collection to four bytes.
+func shortenedIn(test *testing.T, raw []byte, index int, name string) {
+	test.Helper()
+	base := int(binary.BigEndian.Uint32(raw[12+4*index:]))
+	copy(raw[base:], shortened(test, raw[base:], name))
+}
+
 // withTable returns a copy of a font with one table's directory entry
 // changed.  entry is its 16 bytes: the tag, a checksum, the offset,
 // and the length.
