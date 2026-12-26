@@ -92,6 +92,10 @@ func newFace(info *FaceInfo) *Face {
 // the first face carrying exactly those bits, or the first face of all when
 // none does, which leaves the mismatch for the caller to report.
 //
+// A face that does not open is passed over while the style is looked for.
+// When no face matches, the answer is the first face and no other,
+// so the font is refused if that one does not open.
+//
 // Style, not position. Face 0 of Menlo.ttc is the regular one, but that is
 // not a rule collections keep, so asking for the regular face by index is
 // asking for whichever face the file happens to begin with.
@@ -107,23 +111,14 @@ func pickFace(raw []byte, want Style) (*FaceInfo, error) {
 	var firstErr error
 	for at, ld := range loaders {
 		info, err := describe(ld, "", at)
-		if err != nil {
-			if firstErr == nil {
-				firstErr = err
-			}
-			continue
-		}
-		if first == nil {
-			first = info
-		}
-		if info.Style == want {
+		if err == nil && info.Style == want {
 			return info, nil
 		}
+		if at == 0 {
+			first, firstErr = info, err
+		}
 	}
-	if first == nil {
-		return nil, firstErr
-	}
-	return first, nil
+	return first, firstErr
 }
 
 // Load parses a font file for measuring, outside the resolution chain.
@@ -248,9 +243,9 @@ func (face *Face) VerticalMetrics() (ascender, descender float64) {
 	if face.ascender+face.descender > 0 {
 		return face.ascender, face.descender
 	}
-	// A face without an hhea table is pathological; split the em the way
-	// the common Latin face does rather than pile everything above the
-	// baseline.
+	// An hhea table with no heights in it is pathological;
+	// split the em the way the common Latin face does
+	// rather than pile everything above the baseline.
 	return 0.8 * face.upem, 0.2 * face.upem
 }
 

@@ -575,3 +575,311 @@ func TestCollectionWithoutTheDeclaredStyle(test *testing.T) {
 		test.Fatalf("want one warning about the declared style, got %v", resolver.Warnings)
 	}
 }
+
+// The first face of a collection is the answer when no face has
+// the declared style, so if it does not open, the font is refused.
+//
+// To take the next face that opens would set the report
+// in a style nobody asked for, with nothing to show it.
+func TestADamagedFirstFaceIsNotReplacedByTheNext(test *testing.T) {
+	const bad = "the hmtx table holds 4 bytes"
+	for _, item := range []struct {
+		name    string
+		faces   []string
+		damaged int
+		bold    bool
+		italic  bool
+		index   int
+		refused bool
+	}{
+		{"the declared style is the damaged face's",
+			[]string{"Go-Regular.ttf", "Go-Bold.ttf"}, 0, false, false, 0, true},
+		{"no face has the declared style",
+			[]string{"Go-Regular.ttf", "Go-Bold.ttf"}, 0, false, true, 0, true},
+		{"another face has the declared style",
+			[]string{"Go-Regular.ttf", "Go-Bold.ttf"}, 0, true, false, 1, false},
+		{"a good copy of the declared style comes later",
+			[]string{"Go-Regular.ttf", "Go-Bold.ttf", "Go-Regular.ttf"},
+			0, false, false, 2, false},
+		{"the damaged face is not the first",
+			[]string{"Go-Regular.ttf", "Go-Bold.ttf"}, 1, true, false, 0, false},
+	} {
+		raw := buildCollection(test, item.faces...)
+		shortenedIn(test, raw, item.damaged, "hmtx")
+
+		dir := test.TempDir()
+		err := os.WriteFile(filepath.Join(dir, "Go.ttc"), raw, 0o644)
+		if err != nil {
+			test.Fatal(err)
+		}
+		for source, request := range map[string]Request{
+			"file": {File: "Go.ttc"},
+			"data": {Data: "Go"},
+		} {
+			test.Run(item.name+"/"+source, func(test *testing.T) {
+				resolver := NewResolver(dir, true)
+				resolver.Blob = func(string) ([]byte, bool) { return raw, true }
+				request.Name, request.Size = "body", 9
+				request.Bold, request.Italic = item.bold, item.italic
+
+				face, err := resolver.Resolve(request)
+				if item.refused {
+					if err == nil {
+						test.Fatalf("face %d answered, want a refusal",
+							face.FaceIndex())
+					}
+					if !strings.Contains(err.Error(), bad) {
+						test.Errorf("%v, want the damage named", err)
+					}
+					return
+				}
+				if err != nil {
+					test.Fatal(err)
+				}
+				if face.FaceIndex() != item.index {
+					test.Errorf("face index %d, want %d",
+						face.FaceIndex(), item.index)
+				}
+			})
+		}
+	}
+}
+
+// shortenedIn cuts a table of one face of a collection to four bytes.
+func shortenedIn(test *testing.T, raw []byte, index int, name string) {
+	test.Helper()
+	base := int(binary.BigEndian.Uint32(raw[12+4*index:]))
+	copy(raw[base:], shortened(test, raw[base:], name))
+}
+
+// withTable returns a copy of a font with one table's directory entry
+// changed.  entry is its 16 bytes: the tag, a checksum, the offset,
+// and the length.
+func withTable(
+	test *testing.T, raw []byte, name string, change func(entry []byte),
+) []byte {
+	test.Helper()
+	out := append([]byte(nil), raw...)
+	count := int(binary.BigEndian.Uint16(out[4:6]))
+	for index := 0; index < count; index++ {
+		entry := out[12+index*16 : 28+index*16]
+		if string(entry[:4]) == name {
+			change(entry)
+			return out
+		}
+	}
+	test.Fatalf("the fixture has no %s table", name)
+	return nil
+}
+
+// retagged returns a font whose table answers to another tag.
+func retagged(test *testing.T, raw []byte, name, other string) []byte {
+	return withTable(test, raw, name, func(entry []byte) { copy(entry, other) })
+}
+
+// shortened returns a font whose table is cut to four bytes.
+func shortened(test *testing.T, raw []byte, name string) []byte {
+	return withTable(test, raw, name, func(entry []byte) {
+		binary.BigEndian.PutUint32(entry[12:], 4)
+	})
+}
+
+// crossed returns a font whose first glyph ends before it starts,
+// which the font library answers with a panic.
+func crossed(test *testing.T, raw []byte) []byte {
+	out := append([]byte(nil), raw...)
+	loca, _ := tableRange(test, out, "loca")
+	binary.BigEndian.PutUint32(out[loca:], 0x7FFFFFFF)
+	return out
+}
+
+// readFixture returns the bytes of a committed font.
+func readFixture(test *testing.T, name string) []byte {
+	test.Helper()
+	raw, err := readFile(filepath.Join(fontDir, name))
+	if err != nil {
+		test.Fatal(err)
+	}
+	return raw
+}
+
+// machine returns a resolver for a host that has these font files only.
+func machine(test *testing.T, files map[string][]byte) *Resolver {
+	test.Helper()
+	dir := test.TempDir()
+	for name, raw := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), raw, 0o644); err != nil {
+			test.Fatal(err)
+		}
+	}
+	resolver := NewResolver(dir, false)
+	resolver.Dirs = []string{dir}
+	return resolver
+}
+
+// about returns the diagnostics that name a file.
+func about(resolver *Resolver, file string) []string {
+	var out []string
+	for _, diag := range resolver.Diagnostics {
+		if strings.Contains(diag, file) {
+			out = append(out, diag)
+		}
+	}
+	return out
+}
+
+// A face the engine cannot measure with is refused, whatever named it.
+//
+// The font library takes a face with no advances and gives
+// every character half an em.  A report set in one would be wrong
+// on every line, with nothing to show it.
+func TestAFaceNeedsItsTables(test *testing.T) {
+	raw := mustReadFont(test)
+	cases := []struct {
+		name string
+		raw  []byte
+		want string
+	}{
+		{"no head", retagged(test, raw, "head", "zzzz"), "no head table"},
+		{"no hhea", retagged(test, raw, "hhea", "zzzz"), "no hhea table"},
+		{"no hmtx", retagged(test, raw, "hmtx", "zzzz"), "no hmtx table"},
+		{"no cmap", retagged(test, raw, "cmap", "zzzz"), "no cmap table"},
+		{"no name", retagged(test, raw, "name", "zzzz"), "no name table"},
+		{"bhed", retagged(test, raw, "head", "bhed"), "a bitmap-only sfnt font"},
+		{"short hhea", shortened(test, raw, "hhea"), "the hhea table holds 4 bytes"},
+		{"short hmtx", shortened(test, raw, "hmtx"), "the hmtx table holds 4 bytes"},
+		{"short cmap", shortened(test, raw, "cmap"), "Cmap"},
+		{"crossed glyph offsets", crossed(test, raw), "the font is damaged"},
+	}
+	for _, item := range cases {
+		test.Run(item.name, func(test *testing.T) {
+			resolver := NewResolver("", true)
+			resolver.Blob = func(string) ([]byte, bool) { return item.raw, true }
+			_, err := resolver.Resolve(Request{Name: "body", Data: "face", Size: 9})
+			if err == nil || !strings.Contains(err.Error(), item.want) {
+				test.Errorf("Resolve: %v, want it to say %q", err, item.want)
+			}
+			// The renderer opens the same face the same way.
+			_, err = Load(item.raw, 0, 9)
+			if err == nil || !strings.Contains(err.Error(), item.want) {
+				test.Errorf("Load: %v, want it to say %q", err, item.want)
+			}
+		})
+	}
+}
+
+// The advances and the glyphs are counted in two tables,
+// and a count that does not fit the other leaves some glyph
+// with no advance.
+func TestTheAdvancesMustFitTheGlyphs(test *testing.T) {
+	raw := mustReadFont(test)
+	hhea, _ := tableRange(test, raw, "hhea")
+	maxp, _ := tableRange(test, raw, "maxp")
+	for _, item := range []struct {
+		name  string
+		at    int
+		count uint16
+	}{
+		{"no advances", hhea + 34, 0},
+		{"fewer glyphs than advances", maxp + 4, 10},
+	} {
+		test.Run(item.name, func(test *testing.T) {
+			bad := append([]byte(nil), raw...)
+			binary.BigEndian.PutUint16(bad[item.at:], item.count)
+			_, err := Load(bad, 0, 9)
+			if err == nil || !strings.Contains(err.Error(), "the hhea table counts") {
+				test.Errorf("Load: %v, want the two counts named", err)
+			}
+		})
+	}
+}
+
+// The first face found holds its key only if it opens.
+//
+// A-Bold.ttf is read first and would take the bold key.
+// It will not open, so the good copy after it answers,
+// as it would on a machine without the damaged one.
+func TestADamagedFaceGivesWayToACopyOfItsStyle(test *testing.T) {
+	bold := readFixture(test, "Go-Bold.ttf")
+	for name, bad := range map[string][]byte{
+		"advances":   shortened(test, bold, "hmtx"),
+		"characters": shortened(test, bold, "cmap"),
+		"outlines":   crossed(test, bold),
+	} {
+		test.Run(name, func(test *testing.T) {
+			resolver := machine(test, map[string][]byte{
+				"A-Bold.ttf":     bad,
+				"B-Bold.ttf":     bold,
+				"Go-Regular.ttf": mustReadFont(test),
+			})
+			face, err := resolver.Resolve(
+				Request{Name: "body", Typeface: "Go", Size: 9, Bold: true})
+			if err != nil {
+				test.Fatal(err)
+			}
+			if face.ResolvedBy != ByHost ||
+				!strings.HasSuffix(face.ResolvedFile, "/B-Bold.ttf") {
+				test.Errorf("resolved by %s to %s, want the good bold copy",
+					face.ResolvedBy, face.ResolvedFile)
+			}
+			said := about(resolver, "A-Bold.ttf")
+			if len(said) != 1 || !strings.HasPrefix(said[0], "warning: ") {
+				test.Errorf("diagnostics = %q, want one warning", said)
+			}
+			if len(resolver.Warnings) != 0 {
+				test.Errorf("the document lost nothing, so it has no warning: %v",
+					resolver.Warnings)
+			}
+		})
+	}
+}
+
+// With no copy of the style to answer, the lookup goes on to the style
+// it relaxes to, in the same family.
+func TestADamagedFaceGivesWayToTheNextStyle(test *testing.T) {
+	resolver := machine(test, map[string][]byte{
+		"Go-Bold.ttf":    shortened(test, readFixture(test, "Go-Bold.ttf"), "hmtx"),
+		"Go-Regular.ttf": mustReadFont(test),
+	})
+	face, err := resolver.Resolve(
+		Request{Name: "body", Typeface: "Go", Size: 9, Bold: true})
+	if err != nil {
+		test.Fatal(err)
+	}
+	if face.ResolvedBy != ByHost ||
+		!strings.HasSuffix(face.ResolvedFile, "/Go-Regular.ttf") {
+		test.Errorf("resolved by %s to %s, want the regular face",
+			face.ResolvedBy, face.ResolvedFile)
+	}
+	if said := about(resolver, "Go-Bold.ttf"); len(said) != 1 {
+		test.Errorf("diagnostics = %q, want one that says why", said)
+	}
+}
+
+// A format the engine does not support is skipped,
+// and a damaged file is a warning.  A bitmap-only font is
+// the first of the two, although it starts as any sfnt does.
+func TestABitmapOnlyFontIsSkippedAndNotAWarning(test *testing.T) {
+	resolver := machine(test, map[string][]byte{
+		"Strikes.ttf": retagged(test, mustReadFont(test), "head", "bhed"),
+	})
+	resolver.scan()
+	said := about(resolver, "Strikes.ttf")
+	if len(said) != 1 || strings.HasPrefix(said[0], "warning: ") ||
+		!strings.HasSuffix(said[0], "; skipped") {
+		test.Errorf("diagnostics = %q, want one that says it was skipped", said)
+	}
+}
+
+// A face with no family answers no lookup, so nothing else would tell
+// that the machine has it.
+func TestAFaceWithNoFamilyIsNotDroppedSilently(test *testing.T) {
+	resolver := machine(test, map[string][]byte{
+		"Nameless.ttf": shortened(test, mustReadFont(test), "name"),
+	})
+	resolver.scan()
+	said := about(resolver, "Nameless.ttf")
+	if len(said) != 1 || !strings.Contains(said[0], "no family name") {
+		test.Errorf("diagnostics = %q, want one about the family name", said)
+	}
+}

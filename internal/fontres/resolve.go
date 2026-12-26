@@ -4,6 +4,7 @@ package fontres
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -226,6 +227,9 @@ func (resolver *Resolver) checkDeclaredStyle(req Request, actual Style, source s
 
 // lookupHost matches a family against the enumerated table, case-insensitively.
 //
+// The answer is the first face that opens.
+// The table holds no other: see addFile.
+//
 // No rule here recovers a weight the format cannot express: bold is a boolean,
 // so a family offering Semibold, Bold and Black is matched on the bit.
 func (resolver *Resolver) lookupHost(family string, bold, italic bool) *FaceInfo {
@@ -266,6 +270,11 @@ func (resolver *Resolver) scan() {
 // and every one is a separate entry. On macOS two thirds of the installed
 // faces live in collections, so an enumeration that skips them does not work
 // there at all.
+//
+// Every face is opened here, in full, and one that will not open does not
+// enter the table.  So a damaged face does not hold a key against a good
+// face found after it, and a lookup never reaches it: a copy of the same
+// style answers, or else the next style, and the diagnostic says why.
 func (resolver *Resolver) addFile(path string) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -290,12 +299,19 @@ func (resolver *Resolver) addFile(path string) {
 	}
 	for index, ld := range loaders {
 		info, err := describe(ld, path, index)
+		if errors.Is(err, errBitmapOnly) {
+			resolver.Diagnostics = append(resolver.Diagnostics,
+				fmt.Sprintf("%s: face %d: %v; skipped", path, index, err))
+			continue
+		}
 		if err != nil {
 			resolver.Diagnostics = append(resolver.Diagnostics,
 				fmt.Sprintf("warning: %s: face %d: %v", path, index, err))
 			continue
 		}
 		if info.Family == "" {
+			resolver.Diagnostics = append(resolver.Diagnostics,
+				fmt.Sprintf("%s: face %d: no family name; skipped", path, index))
 			continue
 		}
 		key := faceKey{strings.ToLower(info.Family), info.Style.Bold, info.Style.Italic}

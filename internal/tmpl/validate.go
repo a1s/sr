@@ -2,6 +2,7 @@ package tmpl
 
 import (
 	"path/filepath"
+	"slices"
 	"strconv"
 
 	"github.com/a1s/sr/internal/expr"
@@ -613,24 +614,7 @@ func (psr *parser) subreportTarget(sub *Subreport, scope [][]*Embedded) *subTarg
 // what inline forbids, and that the arguments and the parameters agree.
 func (psr *parser) checkSubreportTarget(sub *Subreport, target *subTarget, report *Report) {
 	if sub.Inline {
-		body := target.body
-		if body.Header != nil || body.Footer != nil {
-			psr.errf(sub.Node, "inline",
-				"an inline subreport prints on the host's pages, so its layout defines no header and no footer; %s does",
-				target.what)
-		}
-		// swapheader places a band outside the page header and swapfooter
-		// below the page footer, and an inline subreport has neither.
-		if body.Title != nil && body.Title.SwapHeader {
-			psr.errf(sub.Node, "inline",
-				"swapheader places a title above the page header, and an inline subreport prints on a page whose header is the host's; %s must not use it",
-				target.what)
-		}
-		if body.Summary != nil && body.Summary.SwapFooter {
-			psr.errf(sub.Node, "inline",
-				"an inline subreport prints on a page whose footer is the host's, and cannot swap with a page footer it does not own; %s does",
-				target.what)
-		}
+		psr.checkInlineBands(sub, target.body)
 		if target.page != nil && report.Layout != nil {
 			mine := report.Layout.Page
 			if target.page.Width != mine.Width || target.page.Height != mine.Height {
@@ -662,6 +646,54 @@ func (psr *parser) checkSubreportTarget(sub *Subreport, target *subTarget, repor
 			"the subreport requires '%s', which has no default and no arg here",
 			param.Name)
 	}
+}
+
+// checkInlineBands reports the bands an inline subreport's layout
+// may not have.
+//
+// Such a subreport prints on the host's pages, so the page header
+// and footer are the host's.  Its layout defines neither,
+// and swaps neither its title nor its summary with one.
+func (psr *parser) checkInlineBands(sub *Subreport, body *Body) {
+	if body.Header != nil {
+		psr.bandNotOwned(sub, body.Header,
+			"an inline subreport does not own the pages it prints on, so its layout defines no header")
+	}
+	if body.Footer != nil {
+		psr.bandNotOwned(sub, body.Footer,
+			"an inline subreport does not own the pages it prints on, so its layout defines no footer")
+	}
+	if body.Title != nil && body.Title.SwapHeader {
+		psr.bandNotOwned(sub, body.Title,
+			"an inline subreport's title cannot swap with a page header it does not own")
+	}
+	if body.Summary != nil && body.Summary.SwapFooter {
+		psr.bandNotOwned(sub, body.Summary,
+			"an inline subreport's summary cannot swap with a page footer it does not own")
+	}
+}
+
+// bandNotOwned reports one band that an inline subreport's layout
+// may not have.
+//
+// The band is wrong only because this report runs the layout inline.
+// An embedded layout is in this report's own file, so the error is
+// at the band.  A `template=` layout is a valid template in a file
+// of its own, so the error is at the subreport node that runs it,
+// and the message names the band and the file it is in.
+//
+// More than one subreport can run an embedded layout inline.
+// The error at the band is the same for all of them, so it is given once.
+func (psr *parser) bandNotOwned(sub *Subreport, band *Section, rule string) {
+	if sub.Report == nil {
+		diag := psr.diagnostic(band.Node, "", "%s", rule)
+		if !slices.Contains(psr.diags, diag) {
+			psr.diags = append(psr.diags, diag)
+		}
+		return
+	}
+	psr.errf(sub.Node, "template", "%s; this one is at %s:%d: %s",
+		rule, sub.Report.File, band.Node.Line, band.Node.Path())
 }
 
 // warnCollapsingBand reports a band that declares no height and holds only

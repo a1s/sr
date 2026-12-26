@@ -174,7 +174,7 @@ func (psr *parser) parseReport(node *kdl.Node) *Report {
 		FontByName:  map[string]*Font{},
 		DataByName:  map[string]*DataBlob{},
 	}
-	base := pr.str("basedir", "")
+	base, _ := pr.path("basedir")
 	dir := filepath.Dir(psr.file)
 	if base == "" {
 		report.BaseDir = dir
@@ -345,10 +345,11 @@ func (psr *parser) parseVariable(node *kdl.Node) *Variable {
 func (psr *parser) parseFont(node *kdl.Node) *Font {
 	name := psr.name(node)
 	pr := psr.props(node)
+	file, hasFile := pr.path("file")
 	font := &Font{
 		Name:      name,
 		Typeface:  pr.str("typeface", ""),
-		File:      pr.str("file", ""),
+		File:      file,
 		Data:      pr.str("data", ""),
 		Bold:      pr.boolean("bold", false),
 		Italic:    pr.boolean("italic", false),
@@ -360,8 +361,8 @@ func (psr *parser) parseFont(node *kdl.Node) *Font {
 	psr.allowChildren(node)
 
 	sources := 0
-	for _, text := range []string{font.Typeface, font.File, font.Data} {
-		if text != "" {
+	for _, present := range []bool{font.Typeface != "", hasFile, font.Data != ""} {
+		if present {
 			sources++
 		}
 	}
@@ -732,8 +733,9 @@ func (psr *parser) parseOutline(node *kdl.Node) *Outline {
 func (psr *parser) parseSubreport(node *kdl.Node) *Subreport {
 	psr.noArgs(node)
 	pr := psr.props(node)
+	template, hasTemplate := pr.path("template")
 	subreport := &Subreport{
-		Template:  pr.str("template", ""),
+		Template:  template,
 		Embedded:  pr.str("embedded", ""),
 		Inline:    pr.boolean("inline", false),
 		OwnPageNo: pr.boolean("ownpageno", false),
@@ -761,7 +763,7 @@ func (psr *parser) parseSubreport(node *kdl.Node) *Subreport {
 		psr.allowChildren(child)
 		subreport.Args = append(subreport.Args, arg)
 	}
-	if (subreport.Template != "") == (subreport.Embedded != "") {
+	if hasTemplate == (subreport.Embedded != "") {
 		psr.errf(node, "", "a subreport names exactly one of template or embedded")
 	}
 	if subreport.Inline && subreport.OwnPageNo {
@@ -972,7 +974,8 @@ func (psr *parser) parseImage(node *kdl.Node) *Image {
 	pr := psr.props(node)
 	image := &Image{}
 	image.Common = psr.common(pr, true)
-	image.File = pr.str("file", "")
+	file, hasFile := pr.path("file")
+	image.File = file
 	image.Data = pr.str("data", "")
 	image.Scale = enumProp(pr, "scale", scaleNames, ScaleCut)
 	image.Proportional = pr.boolean("proportional", true)
@@ -992,7 +995,7 @@ func (psr *parser) parseImage(node *kdl.Node) *Image {
 		}
 	}
 	sources := 0
-	for _, present := range []bool{image.File != "", image.Data != "", image.HasContent} {
+	for _, present := range []bool{hasFile, image.Data != "", image.HasContent} {
 		if present {
 			sources++
 		}
@@ -1000,7 +1003,7 @@ func (psr *parser) parseImage(node *kdl.Node) *Image {
 	if sources != 1 {
 		psr.errf(node, "", "an image takes exactly one of file, data or a content child")
 	}
-	if !image.Embed && image.File == "" {
+	if !image.Embed && !hasFile {
 		// embed=#false writes a path into the printout instead of the bytes,
 		// and only `file` supplies one.
 		psr.errf(node, "embed",

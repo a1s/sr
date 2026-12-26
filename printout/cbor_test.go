@@ -2,7 +2,11 @@ package printout
 
 import (
 	"bytes"
+	"encoding/json"
+	"slices"
 	"testing"
+
+	"github.com/fxamacker/cbor/v2"
 )
 
 // The header's three name-keyed tables are Go maps, which have no order,
@@ -90,5 +94,58 @@ func TestCBORWritesLengthsAsDoubles(test *testing.T) {
 	want := []byte{0xfb, 0x40, 0x69, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}
 	if !bytes.Contains(out.Bytes(), want) {
 		test.Errorf("200 is not written as an eight-byte double")
+	}
+}
+
+// headerFields lists the fields a header is written with,
+// in NDJSON and in CBOR.
+func headerFields(test *testing.T, header Header) (ndjson, binary []string) {
+	test.Helper()
+	doc := &Printout{Header: header}
+	var text, raw bytes.Buffer
+	if err := doc.WriteNDJSON(&text, "."); err != nil {
+		test.Fatalf("writing NDJSON: %v", err)
+	}
+	if err := doc.WriteCBOR(&raw, "."); err != nil {
+		test.Fatalf("writing CBOR: %v", err)
+	}
+	var fromText, fromRaw map[string]any
+	if err := json.Unmarshal(text.Bytes(), &fromText); err != nil {
+		test.Fatalf("reading NDJSON: %v", err)
+	}
+	if err := cbor.Unmarshal(raw.Bytes(), &fromRaw); err != nil {
+		test.Fatalf("reading CBOR: %v", err)
+	}
+	return sortedNames(fromText), sortedNames(fromRaw)
+}
+
+// The two encodings write the same fields.  A report with no groups
+// has no groupRuns and no groupKeys in either, whether the engine
+// left the tables nil or made them and put nothing in.
+func TestCBORLeavesOutTheTablesNDJSONLeavesOut(test *testing.T) {
+	report := &ReportMeta{Name: "fields"}
+	for _, item := range []struct {
+		name   string
+		header Header
+		want   bool
+	}{
+		{"nil", Header{Report: report}, false},
+		{"empty", Header{Report: report,
+			GroupRuns: CountTable{}, GroupKeys: CountTable{}}, false},
+		{"one group", Header{Report: report,
+			GroupRuns: CountTable{"region": 2},
+			GroupKeys: CountTable{"region": 1}}, true},
+	} {
+		test.Run(item.name, func(test *testing.T) {
+			ndjson, binary := headerFields(test, item.header)
+			if !slices.Equal(ndjson, binary) {
+				test.Errorf("NDJSON has the fields %v\nand CBOR has %v", ndjson, binary)
+			}
+			for _, field := range []string{"groupRuns", "groupKeys"} {
+				if slices.Contains(binary, field) != item.want {
+					test.Errorf("%s written: %t, want %t", field, !item.want, item.want)
+				}
+			}
+		})
 	}
 }
