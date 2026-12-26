@@ -248,9 +248,9 @@ func (face *Face) VerticalMetrics() (ascender, descender float64) {
 	if face.ascender+face.descender > 0 {
 		return face.ascender, face.descender
 	}
-	// A face without an hhea table is pathological; split the em the way
-	// the common Latin face does rather than pile everything above the
-	// baseline.
+	// An hhea table with no heights in it is pathological;
+	// split the em the way the common Latin face does
+	// rather than pile everything above the baseline.
 	return 0.8 * face.upem, 0.2 * face.upem
 }
 

@@ -45,6 +45,13 @@ type BlobTable map[string]*Blob
 // CountTable is the header's `groupRuns` and `groupKeys`, keyed by group name.
 type CountTable map[string]int
 
+// IsZero tells if the table is empty, so that a field tagged `omitzero`
+// leaves it out in both encodings.
+//
+// The CBOR encoder does not apply `omitempty` to a type that marshals
+// itself, so with that tag it writes an empty map where NDJSON has no field.
+func (table CountTable) IsZero() bool { return len(table) == 0 }
+
 // MarshalCBOR writes the table as a map whose keys are in name order.
 func (table BlobTable) MarshalCBOR() ([]byte, error) {
 	return marshalOrdered(len(table), sortedNames(table), func(name string) any {

@@ -280,27 +280,8 @@ func (eng *engine) unitFor(sub *tmpl.Subreport) (*unit, error) {
 		return nil, fmt.Errorf("no embedded layout named '%s' is in scope here",
 			sub.Embedded)
 	}
-	if err := checkInlineLayout(sub, item.report.Layout); err != nil {
-		return nil, err
-	}
 	eng.doc.units[sub] = item
 	return item, nil
-}
-
-// checkInlineLayout refuses what an inline subreport cannot have.
-//
-// The header and footer rule is checked at load, where both sides are known;
-// this catches what a load cannot -- a layout reached through a chain of
-// subreports whose own inline flag was decided elsewhere.
-func checkInlineLayout(sub *tmpl.Subreport, layout *tmpl.Layout) error {
-	if !sub.Inline {
-		return nil
-	}
-	if layout.Body.Header != nil || layout.Body.Footer != nil {
-		return fmt.Errorf(
-			"an inline subreport prints on the host's pages, whose header and footer are already reserved, so its layout must define neither")
-	}
-	return nil
 }
 
 // embeddedReport presents an embedded layout as the report it behaves like.

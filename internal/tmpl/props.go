@@ -150,6 +150,24 @@ func (pr *props) str(key, def string) string {
 	return text
 }
 
+// path reads a string property that names a file or a directory.
+//
+// A NUL character is refused here, where the property can be named.
+// No file system allows one in a name, so a path with a NUL can only
+// fail later, with an error that names neither the node nor the property.
+//
+// written tells if the property has a value, refused or not.
+// It is what a rule such as "exactly one of file or data" asks about,
+// so that a refused path is not also reported as an absent one.
+func (pr *props) path(key string) (text string, written bool) {
+	text = pr.str(key, "")
+	if strings.ContainsRune(text, 0) {
+		pr.psr.errf(pr.node, key, "a path cannot hold a NUL character")
+		return "", true
+	}
+	return text, text != ""
+}
+
 func (pr *props) strOpt(key string) (string, bool) {
 	value, ok := pr.raw(key)
 	if !ok {

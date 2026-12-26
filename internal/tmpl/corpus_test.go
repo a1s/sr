@@ -26,22 +26,11 @@ var expectedFailures = map[string]map[string]string{
 	"barcode-charset.kdl": {
 		"2of5i encodes characters rather than bytes, so it takes no eci": noECI,
 	},
-	"inline-bands.kdl": {
-		"so its layout defines no header; this one is at":                inlineBandsAtNode,
-		"so its layout defines no footer; this one is at":                inlineBandsAtNode,
-		"cannot swap with a page header it does not own; this one is at": inlineBandsAtNode,
-		"cannot swap with a page footer it does not own; this one is at": inlineBandsAtNode,
-	},
 }
 
-// The reasons the markers in expectedFailures fail here.
-const (
-	noECI = "eci is not implemented: github.com/boombuler/barcode " +
-		"writes no ECI, so it is an unknown property here"
-	inlineBandsAtNode = "a band an inline subreport's template file may not " +
-		"have is reported at the subreport node's inline property, " +
-		"without naming the band and the file it is in"
-)
+// The reason the marker in expectedFailures fails here.
+const noECI = "eci is not implemented: github.com/boombuler/barcode " +
+	"writes no ECI, so it is an unknown property here"
 
 // expectations are the markers a case states in its header comment.
 type expectations struct {

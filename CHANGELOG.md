@@ -12,6 +12,13 @@
 - Count a group run whose title moves to the next page on that page.
 - Leave out the pages that end with nothing drawn on them.
 - While none of a new record is placed, build footers against previous record.
+- Refuse a NUL character in the paths that a template names.
+- When an inline subreport's template has a band it may not have,
+  name the band and its file in the error.
+- Leave empty group tables out of the CBOR header, as in NDJSON.
+- Refuse a font file with missing or damaged tables.
+  Before, its text was measured with wrong widths.
+- When a font on the machine is damaged, use the next font that matches.
 - Update dependencies.
 
 ## [0.2.0] - 2026-11-08

@@ -2,6 +2,8 @@ package fontres
 
 import (
 	"encoding/binary"
+	"errors"
+	"fmt"
 	"math"
 	"strings"
 	"unicode/utf16"
@@ -28,22 +30,99 @@ type FaceInfo struct {
 	Font      *gofont.Font
 
 	// Ascender and Descender are the face's hhea metrics in font units,
-	// the descender positive downward. Both are zero for a face without
-	// an hhea table.
+	// the descender positive downward.
 	Ascender, Descender float64
 }
+
+// requiredTables are the tables a face must have before
+// the engine can measure with it: the em, the advances,
+// the characters, and the family.  See doc/template.md#font.
+var requiredTables = []string{"head", "hhea", "hmtx", "cmap", "name"}
+
+// errBitmapOnly refuses a face with `bhed` in place of `head`.
+//
+// Such a face has bitmap strikes and no outlines, so there is nothing
+// to draw from it.  It is not damaged: it is a format the engine
+// does not support, and an enumeration reports it as one.
+var errBitmapOnly = errors.New(
+	"a bitmap-only sfnt font, with `bhed` in place of `head`")
 
 // tag builds a four-byte table tag.
 func tag(text string) ot.Tag { return ot.MustNewTag(text) }
 
-// describe reads a face's family and style.
+// openFace parses a face, or says why the engine cannot use it.
+//
+// The font library needs more checks than it makes.  It takes a face
+// whose advances are absent or damaged and gives every character
+// half an em, and it panics on some counts and offsets that point
+// outside a table.  The first is a wrong measurement that nothing shows.
+// The second would let one damaged file on the machine stop every build
+// that looks up a typeface.  Both are a refusal here.
+func openFace(ld *ot.Loader) (font *gofont.Font, err error) {
+	if err := checkTables(ld); err != nil {
+		return nil, err
+	}
+	defer func() {
+		if caught := recover(); caught != nil {
+			font, err = nil, fmt.Errorf("the font is damaged: %v", caught)
+		}
+	}()
+	return gofont.NewFont(ld)
+}
+
+// checkTables refuses a face that lacks a required table,
+// or whose advances do not match its glyphs.
+func checkTables(ld *ot.Loader) error {
+	if !ld.HasTable(tag("head")) && ld.HasTable(tag("bhed")) {
+		return errBitmapOnly
+	}
+	for _, name := range requiredTables {
+		if !ld.HasTable(tag(name)) {
+			return fmt.Errorf("no %s table", name)
+		}
+	}
+	hhea, err := tableOf(ld, "hhea", 36)
+	if err != nil {
+		return err
+	}
+	maxp, err := tableOf(ld, "maxp", 6)
+	if err != nil {
+		return err
+	}
+	// hmtx holds an advance and a side bearing for each
+	// of the first glyphs, then a side bearing alone
+	// for each of the others, which have the last advance.
+	advances := int(binary.BigEndian.Uint16(hhea[34:36]))
+	glyphs := int(binary.BigEndian.Uint16(maxp[4:6]))
+	if advances == 0 || advances > glyphs {
+		return fmt.Errorf("the hhea table counts %d advances for %d glyphs",
+			advances, glyphs)
+	}
+	_, err = tableOf(ld, "hmtx", 4*advances+2*(glyphs-advances))
+	return err
+}
+
+// tableOf reads a table that must hold at least size bytes.
+func tableOf(ld *ot.Loader, name string, size int) ([]byte, error) {
+	raw, err := ld.RawTable(tag(name))
+	if err != nil {
+		return nil, fmt.Errorf("the %s table cannot be read: %w", name, err)
+	}
+	if len(raw) < size {
+		return nil, fmt.Errorf("the %s table holds %d bytes of %d",
+			name, len(raw), size)
+	}
+	return raw, nil
+}
+
+// describe opens a face and reads its family and style.
 //
 // Family comes from a name record. Boldness and slant do not: they come from
 // OS/2.fsSelection, else head.macStyle, else the subfamily string. That ranks
 // sources, not answers — the first table the face has decides, and the string
 // is read only when neither table is present, never because it disagrees.
 func describe(ld *ot.Loader, file string, index int) (*FaceInfo, error) {
-	ft, err := gofont.NewFont(ld)
+	ft, err := openFace(ld)
 	if err != nil {
 		return nil, err
 	}

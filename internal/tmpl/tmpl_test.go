@@ -2,6 +2,7 @@ package tmpl
 
 import (
 	"errors"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -281,7 +282,7 @@ func TestValidationRejects(test *testing.T) {
     }
   }
 }`,
-			"defines no header and no footer"},
+			"so its layout defines no header"},
 		{"a subreport combining inline with ownpageno",
 			`report name="t" {
   font "body" file="f.ttf" size=9
@@ -605,5 +606,119 @@ func TestARefusedDateFormatLeavesTheDefaultUnread(test *testing.T) {
 	}
 	if strings.Contains(got, "24.05.2005") {
 		test.Errorf("want the default left unread, got:\n%s", got)
+	}
+}
+
+// loadErrors returns the errors of a template that must not load.
+func loadErrors(test *testing.T, err error) DiagnosticList {
+	test.Helper()
+	var diags DiagnosticList
+	if !errors.As(err, &diags) {
+		test.Fatalf("want validation errors, got %v", err)
+	}
+	return diags
+}
+
+// No file system allows a NUL in a name, so a path with one is refused
+// at load, where the error can name the node and the property.
+//
+// It is the one error.  The property was written, so the node is not
+// also said to name no file.
+func TestAPathCannotHoldANul(test *testing.T) {
+	// KDL spells a NUL as an escape: written as itself, it is a parse error.
+	const source = `report name="t"BASEDIR {
+  font "body" file="fFONT.ttf" size=9
+  layout pagesize="A4" {
+    detail height=10 { field text="d"; DETAIL }
+  }
+}`
+	cases := []struct {
+		name, slot, written, path, prop string
+	}{
+		{"basedir", "BASEDIR", ` basedir="shared\u{0}"`, "report", "basedir"},
+		{"font", "FONT", `\u{0}`, `report > font "body"`, "file"},
+		{"image", "DETAIL",
+			`image file="logo\u{0}.png" embed=#false width=9 height=9`,
+			"report > layout > detail > image", "file"},
+		{"subreport", "DETAIL",
+			`subreport template="inner\u{0}.kdl" seq=1 data="[]"`,
+			"report > layout > detail > subreport", "template"},
+	}
+	for _, item := range cases {
+		test.Run(item.name, func(test *testing.T) {
+			src := strings.Replace(source, item.slot, item.written, 1)
+			for _, slot := range []string{"BASEDIR", "FONT", "DETAIL"} {
+				src = strings.Replace(src, slot, "", 1)
+			}
+			_, err := LoadString(src, "test.kdl")
+			diags := loadErrors(test, err)
+			if len(diags) != 1 {
+				test.Fatalf("want one error, got:\n%v", diags)
+			}
+			got := diags[0]
+			if got.Message != "a path cannot hold a NUL character" ||
+				got.Path != item.path || got.Prop != item.prop {
+				test.Errorf("got %q at %s %s=, want it at %s %s=",
+					got.Message, got.Path, got.Prop, item.path, item.prop)
+			}
+		})
+	}
+}
+
+// The bands of a template file are wrong only because the host runs it
+// inline, so the host's subreport node has the error, and the message
+// says which band of which file it is about.
+func TestABandOfAnInlineTemplateIsReportedAtTheSubreport(test *testing.T) {
+	host := filepath.Join(corpusDir, "broken", "inline-bands.kdl")
+	inner := cleanPath(filepath.Join(corpusDir, "broken", "inline-bands.inc.kdl"))
+	_, err := Load(host)
+	diags := loadErrors(test, err)
+	bands := []string{"header", "footer", "title", "summary"}
+	if len(diags) != len(bands) {
+		test.Fatalf("want one error for each of %v, got:\n%v", bands, diags)
+	}
+	for index, band := range bands {
+		diag := diags[index]
+		if diag.File != host || diag.Prop != "template" ||
+			diag.Path != "report > layout > detail > subreport" {
+			test.Errorf("%s: reported at %s: %s %s=",
+				band, diag.File, diag.Path, diag.Prop)
+		}
+		_, where, _ := strings.Cut(diag.Message, "; this one is at ")
+		if !strings.HasPrefix(where, inner+":") ||
+			!strings.HasSuffix(where, ": report > layout > "+band) {
+			test.Errorf("%s: the message places the band at %q", band, where)
+		}
+	}
+}
+
+// An embedded layout is in the host's own file, so its band has
+// the error, and has it once however many subreports run the layout.
+func TestABandOfAnInlineEmbeddedLayoutIsReportedWhereItIs(test *testing.T) {
+	_, err := LoadString(`report name="t" {
+  font "body" file="f.ttf" size=9
+  layout pagesize="A4" {
+    embedded "one" {
+      header height=5 { field text="h" }
+      detail height=10 { field text="d" }
+    }
+    detail height=10 {
+      field text="x"
+      subreport embedded="one" seq=1 data="[]" inline=#true
+      subreport embedded="one" seq=2 data="[]" inline=#true
+    }
+  }
+}`, "test.kdl")
+	diags := loadErrors(test, err)
+	if len(diags) != 1 {
+		test.Fatalf("want one error, got:\n%v", diags)
+	}
+	const band = `report > layout > embedded "one" > header`
+	if diags[0].Path != band || diags[0].Prop != "" {
+		test.Errorf("reported at %s %s=, want %s",
+			diags[0].Path, diags[0].Prop, band)
+	}
+	if strings.Contains(diags[0].Message, "this one is at") {
+		test.Errorf("the message repeats where the error is: %s", diags[0].Message)
 	}
 }

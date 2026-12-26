@@ -416,8 +416,8 @@ func TestSubreportCycleIsRefused(test *testing.T) {
 	}
 }
 
-// What an inline subreport cannot have, each reported at load with the layout
-// named. All of them are the same rule: it does not own the pages it prints on.
+// What an inline subreport cannot have, each reported at load.
+// All of them are the same rule: it does not own the pages it prints on.
 // A columns block is not among them -- it opens a frame inside the host's,
 // which is the one thing an inline subreport does own.
 func TestInlineSubreportRestrictions(test *testing.T) {
@@ -427,12 +427,12 @@ func TestInlineSubreportRestrictions(test *testing.T) {
 		want  string
 	}{
 		{"header", `header height=10 { field text="h" left=0 right=0 }`,
-			"defines no header and no footer"},
+			"so its layout defines no header"},
 		{"footer", `footer height=10 { field text="f" left=0 right=0 }`,
-			"defines no header and no footer"},
+			"so its layout defines no footer"},
 		{"swapheader",
 			`title swapheader=#true height=10 { field text="t" left=0 right=0 }`,
-			"swapheader"},
+			"cannot swap with a page header it does not own"},
 		{"swapfooter",
 			`summary swapfooter=#true height=10 { field text="s" left=0 right=0 }`,
 			"cannot swap with a page footer it does not own"},

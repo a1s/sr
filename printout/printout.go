@@ -28,8 +28,8 @@ type Header struct {
 	Engine      string       `json:"engine"`
 	StrictFonts bool         `json:"strictFonts"`
 	Pages       int          `json:"pages"`
-	GroupRuns   CountTable   `json:"groupRuns,omitempty"`
-	GroupKeys   CountTable   `json:"groupKeys,omitempty"`
+	GroupRuns   CountTable   `json:"groupRuns,omitzero"`
+	GroupKeys   CountTable   `json:"groupKeys,omitzero"`
 	Page        PageGeometry `json:"page"`
 	Fonts       []FontEntry  `json:"fonts"`
 	Data        BlobTable    `json:"data"`
