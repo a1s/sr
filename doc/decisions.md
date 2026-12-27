@@ -2610,6 +2610,18 @@ A parameter and the data of a subreport differ from the rest
 in a few pairs. Each has a short table of those, whose rows stand
 in place of the common ones, rather than conditions inside the procedures.
 
+### Two values are read more freely than in s-reports
+
+s-reports refuses the decimal 5.00 in an `int`, `bool`, or `date` member,
+since the text "5.00" is not an integer. This engine reads it as 5.
+A column of a database that has two places gives every whole number
+that way, and programs already pass them.
+
+s-reports also refuses a mapping whose keys are not strings. Here such a map
+is a record named by the text of its keys, in a parameter
+and in a field that no member declares, as it was in earlier versions.
+What a module gives is refused, since no earlier version had modules.
+
 ### The host's fonts are listed once, and a face is opened once
 
 Reading every font file of a stock Windows takes about two seconds,

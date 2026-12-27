@@ -399,6 +399,51 @@ func TestAFunctionsErrorNamesTheNodeAndTheRecord(test *testing.T) {
 	}
 }
 
+// The font is what fails, and the function is why.
+func TestAFontsDataNamesTheFunctionThatFailed(test *testing.T) {
+	members := `  data "face" expr="files.face()"
+  font "other" data="face" size=5`
+	tpl, err := ParseTemplate("example/fonts/test.kdl",
+		moduleSource(members, moduleDetail("1", `{ style font="other"; }`)),
+		WithModule("files", map[string]any{
+			"face": func() ([]byte, error) { return nil, errUnit },
+		}))
+	if err != nil {
+		test.Fatal(err)
+	}
+	_, err = tpl.Build([]map[string]any{{}},
+		StrictFonts(), WithBuildTime(fixedTime))
+	if !errors.Is(err, errUnit) {
+		test.Fatalf("errors.Is does not find the function's error in %v", err)
+	}
+	for _, part := range []string{
+		`font "other"`, `data "face"`, "expr", "files.face: no such unit"} {
+		if !strings.Contains(err.Error(), part) {
+			test.Errorf("%q does not say %q", err, part)
+		}
+	}
+	check, err := tpl.CheckFonts(StrictFonts())
+	if err != nil {
+		test.Fatal(err)
+	}
+	if len(check.Failures) != 1 ||
+		!strings.Contains(check.Failures[0], "files.face: no such unit") {
+		test.Errorf("the check says %q", check.Failures)
+	}
+}
+
+// A slice of the program's own byte type takes bytes too.
+func TestAFunctionTakesBytesByItsOwnType(test *testing.T) {
+	type octet uint8
+	got := printedWith(test, "", moduleDetail("raw.size(b'ab')", ""), nil,
+		WithModule("raw", map[string]any{
+			"size": func(given []octet) int { return len(given) },
+		}))
+	if strings.Join(got, "/") != "2" {
+		test.Errorf("printed %q", got)
+	}
+}
+
 func TestAModuleTheLoadWasNotGivenFailsAtTheBuild(test *testing.T) {
 	err := buildStringErr(test,
 		moduleSource("", moduleDetail("units.twice(1)", "")), []map[string]any{{}})

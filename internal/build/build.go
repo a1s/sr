@@ -337,13 +337,7 @@ func (eng *engine) attach(item *unit) {
 	eng.blobs = item.blobs
 	eng.published = item.published
 	eng.images = item.images
-	item.resolver.Blob = func(name string) ([]byte, bool) {
-		raw, err := eng.blobBytes(name)
-		if err != nil {
-			return nil, false
-		}
-		return raw, true
-	}
+	item.resolver.Blob = eng.blobBytes
 }
 
 // pageGeometry is what this engine's own pages measure.

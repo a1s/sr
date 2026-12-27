@@ -54,9 +54,10 @@ var toExpression = goTable(
 		viaText(plainDigits)),
 
 	from[decimal.Decimal](kinds{untyped, tmpl.TypeDecimal}, toDecimal),
-	from[decimal.Decimal](kinds{tmpl.TypeString, tmpl.TypeInt,
-		tmpl.TypeFloat, tmpl.TypeBool,
-		tmpl.TypeDate, tmpl.TypeDatetime}, viaText(exactDigits)),
+	from[decimal.Decimal](kinds{tmpl.TypeString, tmpl.TypeFloat},
+		viaText(exactDigits)),
+	from[decimal.Decimal](kinds{tmpl.TypeInt, tmpl.TypeBool,
+		tmpl.TypeDate, tmpl.TypeDatetime}, viaText(decimal.Decimal.String)),
 
 	from[gotime.Time](kinds{untyped, tmpl.TypeDatetime}, toTime),
 	from[gotime.Time](kinds{tmpl.TypeDate}, toStartOfDay),
@@ -262,6 +263,8 @@ func plainDigits(raw float64) string {
 // exactDigits spells a decimal with the zeros at its end, as 0.10.
 //
 // decimal.Decimal's own String leaves them out.
+// The types that take no fraction are read from that: a column
+// of a database that has two places gives the integer 5 as 5.00.
 func exactDigits(raw decimal.Decimal) string {
 	return expr.NewDecimal(raw).String()
 }
@@ -332,7 +335,8 @@ type target struct {
 	// as a record may have fields of any type, most of which
 	// the template never reads.
 	strict bool
-	// parameter looks for a row in toParameter first.
+	// parameter looks for a row in toParameter first,
+	// and takes a map whose keys are not strings.
 	parameter bool
 	// depth is how many objects and lists the value is in.
 	depth int
@@ -348,8 +352,8 @@ func init() { convertInside = target.convert }
 
 // inside converts what an object or a list holds.
 func (want target) inside(raw any) (starlark.Value, error) {
-	return convertInside(
-		target{kind: untyped, strict: want.strict, depth: want.depth + 1}, raw)
+	return convertInside(target{kind: untyped, strict: want.strict,
+		parameter: want.parameter, depth: want.depth + 1}, raw)
 }
 
 // convert finds the row for a value, and converts the value by it.
@@ -431,6 +435,8 @@ func (want target) plain(given any) (any, error) {
 		return json.Number(strconv.FormatInt(held.Int(), 10)), nil
 	case held.CanUint():
 		return json.Number(strconv.FormatUint(held.Uint(), 10)), nil
+	case held.Kind() == reflect.Float32:
+		return widened(float32(held.Float())), nil
 	case held.CanFloat():
 		return held.Float(), nil
 	case held.Kind() == reflect.Bool:
@@ -441,16 +447,30 @@ func (want target) plain(given any) (any, error) {
 	return raw, nil
 }
 
+// widened returns the float64 that has the digits of a float32.
+//
+// The same number as a float64 has more digits, which the program
+// never wrote: 19.99 would become 19.989999771118164.
+func widened(raw float32) float64 {
+	text := strconv.FormatFloat(float64(raw), 'g', -1, 32)
+	num, err := strconv.ParseFloat(text, 64)
+	if err != nil {
+		return float64(raw)
+	}
+	return num
+}
+
 // plainMap returns a map by the text of its keys.
 //
-// Only an undeclared field of a record, or what is inside one,
-// may have keys that are not strings.
+// Keys that are not strings are refused in two places:
+// in a declared member of a record, and in what a module gives.
 func (want target) plainMap(held reflect.Value) (any, error) {
 	named := held.Type().Key().Kind() == reflect.String
 	switch {
-	case !named && want.kind != untyped:
+	case named || want.parameter:
+	case want.kind != untyped:
 		return held.Interface(), nil
-	case !named && want.strict:
+	case want.strict:
 		return nil, fmt.Errorf(
 			"a name in %s is not a string, and a record's names are strings",
 			held.Type())

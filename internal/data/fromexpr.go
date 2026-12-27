@@ -411,6 +411,10 @@ func (read reading) fit(got any, want reflect.Type) (reflect.Value, error) {
 			return out, read.fillMap(out, typed)
 		}
 		return out, read.fillStruct(out, typed)
+	case []byte:
+		// Go converts bytes to no slice of the program's own byte type.
+		out.SetBytes(typed)
+		return out, nil
 	case int64:
 		overflows = out.OverflowInt(typed)
 	case uint64:

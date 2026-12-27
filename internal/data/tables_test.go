@@ -3,6 +3,7 @@ package data
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"math/big"
 	"reflect"
 	"strings"
@@ -99,6 +100,7 @@ func TestEveryRowGivesItsGoType(test *testing.T) {
 
 func TestWhatAGoValueBecomes(test *testing.T) {
 	type word string
+	type rate float32
 	cases := []struct {
 		raw    any
 		kind   tmpl.ValueType
@@ -121,8 +123,23 @@ func TestWhatAGoValueBecomes(test *testing.T) {
 			"int 1208925819614629174706176"},
 		{2.5, tmpl.TypeDecimal, "", "decimal 2.5"},
 		{2.5, tmpl.TypeString, "", "want text, got float64"},
+		{float32(19.99), tmpl.TypeDecimal, "", "decimal 19.99"},
+		{float32(19.99), tmpl.TypeFloat, "", "float 19.99"},
+		{float32(19.99), untyped, "", "float 19.99"},
+		{rate(0.1), untyped, "", "float 0.1"},
+		{[]float32{0.1}, untyped, "", "list [0.1]"},
+		{float32(math.Inf(-1)), untyped, "", "float -inf"},
 		{decimal.RequireFromString("0.10"), tmpl.TypeString, "",
 			`string "0.10"`},
+		{decimal.RequireFromString("5.00"), tmpl.TypeInt, "", "int 5"},
+		{decimal.RequireFromString("5.50"), tmpl.TypeInt, "",
+			`"5.5" is not an integer`},
+		{decimal.RequireFromString("1.00"), tmpl.TypeBool, "", "bool True"},
+		{decimal.RequireFromString("0.00"), tmpl.TypeBool, "", "bool False"},
+		{decimal.RequireFromString("20260102.0"), tmpl.TypeDate, "%Y%m%d",
+			"time.time 2026-01-02 00:00:00 +0000 UTC"},
+		{decimal.RequireFromString("20260102.0"), tmpl.TypeDatetime, "%Y%m%d",
+			"time.time 2026-01-02 00:00:00 +0000 UTC"},
 		{stamp, tmpl.TypeDate, "",
 			"time.time 2005-05-24 00:00:00 +0200 +0200"},
 		{stamp, tmpl.TypeString, "", `string "2005-05-24T22:53:30+02:00"`},
@@ -319,6 +336,8 @@ func TestWhatAValueOfAnExpressionBecomes(test *testing.T) {
 	type (
 		word  string
 		small int8
+		octet uint8
+		raws  []octet
 		size  struct {
 			Width small `sr:"width"`
 			Unit  *word
@@ -354,6 +373,11 @@ func TestWhatAValueOfAnExpressionBecomes(test *testing.T) {
 		{starlark.Float(1e300), float32(0), "1e+300 does not fit float32"},
 		{starlark.Float(2.5), 0, "want int, got float"},
 		{starlark.Bytes("ab"), []byte("ab"), ""},
+		{starlark.Bytes("ab"), []octet("ab"), ""},
+		{starlark.Bytes("ab"), raws("ab"), ""},
+		{starlark.Bytes(""), []octet{}, ""},
+		{starlark.Tuple{starlark.Bytes("ab")}, []raws{raws("ab")}, ""},
+		{list, []octet{1, 2}, ""},
 		{list, []byte{1, 2}, ""},
 		{starlark.Bytes("ab"), []int{}, "want []int, got bytes"},
 		{list, []small{1, 2}, ""},

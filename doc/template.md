@@ -712,8 +712,10 @@ no `format` it is an error.
 
 No parameter is `nil`, and neither is a nil pointer. A record member
 may be `nullable`, but a parameter cannot, and leaving the name out is
-how a caller takes the default. No parameter is a `time.Duration` either,
-since no parameter type is a duration. A field of a struct that
+how a caller takes the default. No parameter is a `time.Duration`
+or a `[]byte` either, since no parameter type is a duration or bytes.
+An `object` parameter takes a map whatever its keys are,
+and names the record by their text. A field of a struct that
 an expression has no value for, such as a function or a channel,
 is an error too, where in a record it reads as `None`. A value that will
 not read as the declared type is an error naming the parameter,
@@ -818,7 +820,13 @@ values the engine computes with:
 | `time.Duration`, `[]byte` | a duration, bytes: in a field that no member declares |
 
 A type of the program's own is what it is made of: a `type Kind string`
-is a string.
+is a string. A `float32` has the digits it is written with,
+so 19.99 is 19.99 and not 19.989999771118164.
+
+The names of a record are strings. A map whose keys are not strings
+is named by the text of each key, so `map[int]string{2026: "a"}`
+is `record(2026="a")`. A declared `object` member refuses such a map,
+and so does what a [module](#modules-from-the-library) gives.
 
 A `time.Time` keeps its location, and a member declared `date` takes the
 start of that day in it, so a zone the program chose is the zone the
@@ -830,9 +838,11 @@ A declared member is then coerced as the elements of a subreport's data
 are, since its value is one the program computed rather than text. A
 value is written as text and read by the declared type, except that a
 time in a `date` or `datetime` member is kept, a record in an `object`
-member, and a slice in a `list` member. An undeclared member keeps the
-type it arrived with, which JSON could not have given it: a decimal stays
-exact, a time stays a time, and a duration a duration.
+member, and a slice in a `list` member. The text of a decimal has every
+digit, except for a type that takes no fraction: 5.00 is "5.00"
+in a `string` member, and 5 in an `int` one. An undeclared member
+keeps the type it arrived with, which JSON could not have given it:
+a decimal stays exact, a time stays a time, and a duration a duration.
 An expression reads such a member as `THIS["name"]`.
 No member type holds a duration or bytes,
 so either is an error in a declared one.

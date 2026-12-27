@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"fmt"
+	"io"
 	"maps"
 	"path/filepath"
 	"slices"
@@ -661,5 +662,56 @@ func TestBothEncodingsPlaceARelativeFontFile(test *testing.T) {
 	}
 	if got := fromCBOR.Header.Fonts[0].absFile; got != entry.absFile {
 		test.Errorf("the font file is placed at %s, want %s", got, entry.absFile)
+	}
+}
+
+// A path is absolute on the platform that wrote it, whichever reads it.
+// Such a path is used, and written back, as it stands.
+func TestAnAbsolutePathOfAnotherPlatformIsKept(test *testing.T) {
+	encodings := map[string]struct {
+		write func(*Printout, io.Writer, string) error
+		read  func(io.Reader, string) (*Printout, error)
+	}{
+		"NDJSON": {(*Printout).WriteNDJSON, ReadNDJSON},
+		"CBOR":   {(*Printout).WriteCBOR, ReadCBOR},
+	}
+	for name, encoding := range encodings {
+		for _, path := range []string{"/usr/share/fonts/x.ttf",
+			"C:/Windows/Fonts/x.ttf", "//server/fonts/x.ttf"} {
+			entry := FontEntry{Name: "body", Size: 10,
+				ResolvedFace: "Go", ResolvedBy: "host"}
+			entry.SetResolvedPath(path, false)
+			picture := shows("")
+			picture.File = path
+			// The document as it is after it was read from a directory.
+			reread := func(doc *Printout, dir string) *Printout {
+				var out bytes.Buffer
+				if err := encoding.write(doc, &out, dir); err != nil {
+					test.Fatal(err)
+				}
+				back, err := encoding.read(&out, dir)
+				if err != nil {
+					test.Fatal(err)
+				}
+				return back
+			}
+			read := func(dir string) *Printout {
+				doc := withFonts(document(said("a", "body"), picture), entry)
+				return reread(reread(doc, dir), dir)
+			}
+			one, two := read(test.TempDir()), read(test.TempDir())
+			font := one.Header.Fonts[0]
+			if font.ResolvedFile != path || font.ResolvedPath() != path {
+				test.Errorf("%s: the font %s is now %s, at %s",
+					name, path, font.ResolvedFile, font.ResolvedPath())
+			}
+			shown := one.Pages[0].Marks[1].(*Image)
+			if shown.File != path || shown.ResolvedPath() != path {
+				test.Errorf("%s: the image %s is now %s, at %s",
+					name, path, shown.File, shown.ResolvedPath())
+			}
+			equal(test, name+" joined", fontTable(mustJoin(test, one, two)),
+				"body:10")
+		}
 	}
 }

@@ -33,8 +33,8 @@ type Resolver struct {
 	Strict bool
 	// BaseDir resolves a relative `font file=`.
 	BaseDir string
-	// Blob returns a named data blob's bytes.
-	Blob func(name string) ([]byte, bool)
+	// Blob returns a named data blob's bytes, or why there are none.
+	Blob func(name string) ([]byte, error)
 	// Dirs overrides the machine's font directories. Empty means
 	// the platform's own, which is what a build uses; a test points it
 	// at a fixture directory so that the chain can be exercised without
@@ -119,9 +119,9 @@ func (resolver *Resolver) resolve(req Request) (*Face, error) {
 		if resolver.Blob == nil {
 			return nil, fmt.Errorf("font %q: no data blobs are available", req.Name)
 		}
-		raw, ok := resolver.Blob(req.Data)
-		if !ok {
-			return nil, fmt.Errorf("font %q: no data blob named %q", req.Name, req.Data)
+		raw, err := resolver.Blob(req.Data)
+		if err != nil {
+			return nil, fmt.Errorf("font %q: %w", req.Name, err)
 		}
 		info, err := opened.pick(fontSource{blob: true, name: req.Data},
 			raw, Style{Bold: req.Bold, Italic: req.Italic})

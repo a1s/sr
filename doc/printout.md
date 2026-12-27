@@ -146,7 +146,9 @@ Two fields hold filesystem paths: an [`image`](#image) mark's `file`,
 and a [font](#fonts) entry's `resolvedFile`. One rule reads both:
 
 - A **relative** path resolves against the directory the printout was read from.
-- An **absolute** path is used as it stands.
+- An **absolute** path is used as it stands. It is absolute on the platform
+  that wrote it, whichever reads it: `/usr/share/fonts/x.ttf`
+  and `C:/Windows/Fonts/x.ttf` are both absolute everywhere.
 
 So a renderer needs no base directory, and the header carries none. The printout is
 a file, and a file has a location; that base cannot drift out of step with the document

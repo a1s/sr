@@ -115,7 +115,7 @@ func (eng *engine) emitField(field *tmpl.Field, slot *elementSlot, measured *mea
 		}
 	}
 	slot.drafts = append(slot.drafts, dft)
-	eng.noteMissingGlyphs(slot.face, field.Node.Path())
+	eng.noteMissingGlyphs(slot.face, mark.Font, field.Node.Path())
 
 	if field.Deferred() {
 		// The engine evaluates nothing here: it snapshots the value
@@ -512,14 +512,20 @@ func (eng *engine) image(im *tmpl.Image) (*decodedImage, error) {
 //
 // It is a warning rather than an error: the .notdef glyph is itself
 // visible failure, and metrics are unaffected, so nothing silently shifts.
-func (eng *engine) noteMissingGlyphs(face *fontres.Face, node string) {
+//
+// The font is named as the printout's table names it. The name that
+// the template gives it can be another template's name for another font.
+func (eng *engine) noteMissingGlyphs(
+	face *fontres.Face,
+	published, node string,
+) {
 	for _, char := range face.MissingRunes() {
-		key := fmt.Sprintf("%s\x00%c", face.Name, char)
+		key := fmt.Sprintf("%s\x00%c", published, char)
 		if eng.glyphWarned[key] {
 			continue
 		}
 		eng.glyphWarned[key] = true
 		eng.warn(printout.WarnGlyph, node, eng.recordIndex(),
-			printout.MissingGlyph(face.Name, char))
+			printout.MissingGlyph(published, char))
 	}
 }
