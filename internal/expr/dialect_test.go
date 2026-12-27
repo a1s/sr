@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"go.starlark.net/starlark"
+	"go.starlark.net/syntax"
 )
 
 // checkAll evaluates expressions and compares what each one writes.
@@ -211,6 +212,177 @@ func TestADecimalAndAnEqualIntAreOneKey(test *testing.T) {
 	got := evalError(test, "{1: 'a', decimal('1'): 'b'}").Error()
 	if !strings.Contains(got, "duplicate key") {
 		test.Errorf("a key that comes twice: %q", got)
+	}
+}
+
+// The int 1 is equal to the float 1.0 and to the decimal 1,
+// and those two are not equal to each other, in a table as anywhere else.
+func TestADecimalAndAnEqualFloatAreTwoKeys(test *testing.T) {
+	checkAll(test, [][2]string{
+		{"{1.0: 'f'}.get(decimal('1'), 'miss')", "miss"},
+		{"decimal('1') in {1.0: 'f'}", "False"},
+		{"{(1.0, 'a'): 'f'}.get((decimal('1'), 'a'), 'miss')", "miss"},
+		{"set([1.0, decimal('1')])", "set([1.0, 1])"},
+		{"set([1.0]) == set([decimal('1')])", "False"},
+		{"{1.0: 'a', decimal('1'): 'b'}", `{1.0: "a", 1: "b"}`},
+		// An int finds the first of the two, and stands for both.
+		{"{1.0: 'f', decimal('1'): 'd'}[1]", "f"},
+		{"{decimal('1'): 'd', 1.0: 'f'}[1]", "d"},
+		{"{(1.0, 1): 'f', (decimal('1'), 1): 'd'}[(1, decimal('1'))]", "f"},
+		{"{(decimal('1'), 1): 'd', (1.0, 1): 'f'}[(1, decimal('1'))]", "d"},
+		{"dict([(decimal('1'), 'd'), (1.0, 'f'), (1, 'i')])",
+			`{1: "i", 1.0: "f"}`},
+		{"set([1.0, decimal('1')]) - set([1])", "set([])"},
+		{"set([1.0, decimal('1')]) & set([1])", "set([1, 1])"},
+		{"set([1.0, decimal('1')]) ^ set([1])", "set([])"},
+		{"set([1.0, decimal('1')]).issubset([1])", "True"},
+		{"set([1]).issuperset([1.0, decimal('1')])", "True"},
+		{"set([1]) == set([1.0, decimal('1')])", "False"},
+		{"set([1]) < set([1.0, decimal('1')])", "True"},
+		{"set([1]) > set([1.0, decimal('1')])", "False"},
+		{"set([1, 2]) >= set([decimal('1'), 2.0])", "True"},
+	})
+}
+
+// A method that takes an item out takes the one that it found.
+func TestRemoveTakesTheItemThatIsEqual(test *testing.T) {
+	checkAll(test, [][2]string{
+		{"(lambda box: [box.remove(decimal('1')), box])([1.0, 5, 1])",
+			"[None, [1.0, 5]]"},
+		{"(lambda box: [box.remove(1), box])([decimal('1'), 1.0])",
+			"[None, [1.0]]"},
+		{"[1.0, 5, 1].index(decimal('1'))", "2"},
+	})
+	for src, want := range map[string]string{
+		"[1.0].remove(decimal('1'))": "remove: element not found",
+		"[1].remove()":               "remove: got 0 arguments, want 1",
+	} {
+		if got := evalError(test, src).Error(); !strings.Contains(got, want) {
+			test.Errorf("%s: %q, want %q", src, got, want)
+		}
+	}
+	list := starlark.NewList([]starlark.Value{starlark.MakeInt(1)})
+	list.Freeze()
+	prog, err := Compile("test", "box.remove(decimal('1'))")
+	if err != nil {
+		test.Fatal(err)
+	}
+	_, err = prog.Call(&starlark.Thread{}, []starlark.Value{list})
+	want := "remove: cannot remove from frozen list"
+	if err == nil || !strings.Contains(err.Error(), want) {
+		test.Errorf("a frozen list: %v, want %q", err, want)
+	}
+}
+
+// A member that comes twice is one member, in each argument
+// and between them.
+func TestAMemberGivenTwiceIsOneMember(test *testing.T) {
+	checkAll(test, [][2]string{
+		{"set([1]).symmetric_difference([decimal('2'), 2])", "set([1, 2])"},
+		{"set([1]).symmetric_difference([2, 2])", "set([1, 2])"},
+		{"set([1]).symmetric_difference([1, decimal('1')])", "set([])"},
+		{"set([1]).union([2], [decimal('2'), decimal('1')])", "set([1, 2])"},
+		{"set([1]).union([1.0, decimal('1'), 1])", "set([1])"},
+		{"set([decimal('1')]).union([1, 'a', 1.0])", `set([1, "a"])`},
+		{"(lambda box: [box.update([2], [decimal('2'), 1]), box])(set([1]))",
+			"[None, set([1, 2])]"},
+	})
+	got := evalError(test, "set([1]).union([2], 3)").Error()
+	if want := "union: argument #2 is not iterable: int"; !strings.Contains(
+		got, want) {
+		test.Errorf("union with an int: %q, want %q", got, want)
+	}
+}
+
+// tally is a value of a program that counts how often it is compared.
+type tally struct{ compared *int }
+
+func (tally) String() string        { return "tally" }
+func (tally) Type() string          { return "tally" }
+func (tally) Freeze()               {}
+func (tally) Truth() starlark.Bool  { return true }
+func (tally) Hash() (uint32, error) { return 1, nil }
+func (count tally) CompareSameType(
+	op syntax.Token, _ starlark.Value, _ int,
+) (bool, error) {
+	*count.compared++
+	return op == syntax.EQL, nil
+}
+
+// A search of a table compares the keys with an equal hash and no others,
+// so that a table of tuples does not take the square of its size to make.
+func TestATupleKeyIsNotComparedWithEveryOther(test *testing.T) {
+	const size = 2000
+	for _, src := range []string{
+		"len({(tag, num): num for num in range(%d)})",
+		"len(set([(tag, num) for num in range(%d)]))",
+		"len(dict([((tag, num), num) for num in range(%d)]))",
+		"len([num for num in range(%d) if (tag, num) not in set([tag])])",
+	} {
+		src = fmt.Sprintf(src, size)
+		compared := 0
+		env := map[string]starlark.Value{"tag": tally{&compared}}
+		if got := evalStr(test, src, env); got != strconv.Itoa(size) {
+			test.Errorf("%s = %s, want %d", src, got, size)
+		}
+		if compared > 20*size {
+			test.Errorf("%s compares %d times for %d keys",
+				src, compared, size)
+		}
+	}
+}
+
+// label is a value of a program that has operators. It answers with
+// the operator, its side, and the type in Go of the other operand.
+type label struct{}
+
+func (label) String() string        { return "label" }
+func (label) Type() string          { return "label" }
+func (label) Freeze()               {}
+func (label) Truth() starlark.Bool  { return true }
+func (label) Hash() (uint32, error) { return 1, nil }
+func (label) Binary(
+	op syntax.Token, other starlark.Value, side starlark.Side,
+) (starlark.Value, error) {
+	return starlark.String(fmt.Sprintf("%s %v %T", op, side, other)), nil
+}
+
+// The type of a program gets the values themselves in its operators,
+// so that a switch on the types of starlark still finds them.
+func TestATypeWithOperatorsGetsTheValuesThemselves(test *testing.T) {
+	one := []starlark.Value{starlark.MakeInt(1)}
+	for _, value := range []starlark.Value{
+		starlark.String("Š"), starlark.Bytes("a"), starlark.MakeInt(1),
+		starlark.NewList(one), starlark.Tuple(one),
+		starlark.NewDict(1), starlark.NewSet(1),
+	} {
+		env := map[string]starlark.Value{"value": value, "label": label{}}
+		for _, op := range []string{
+			"+", "-", "*", "/", "//", "%", "|", "&", "^", "<<", ">>",
+		} {
+			for _, testCase := range [][2]string{
+				{"label " + op + " value", "left"},
+				{"value " + op + " label", "right"},
+			} {
+				if testCase[1] == "right" && (op == "%" && value.Type() ==
+					"string" || op == "<<" || op == ">>") {
+					continue // the interpreter answers these itself
+				}
+				side := map[string]starlark.Side{
+					"left": starlark.Left, "right": starlark.Right,
+				}[testCase[1]]
+				want := fmt.Sprintf("%s %v %T", op, side, value)
+				if got := evalStr(test, testCase[0], env); got != want {
+					test.Errorf("%s with a %s = %q, want %q",
+						testCase[0], value.Type(), got, want)
+				}
+			}
+		}
+	}
+	env := map[string]starlark.Value{"label": label{}}
+	want := fmt.Sprintf("in %v %T", starlark.Left, starlark.MakeInt(1))
+	if got := evalStr(test, "label in 1", env); got != want {
+		test.Errorf("label in 1 = %q, want %q", got, want)
 	}
 }
 

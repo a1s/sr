@@ -67,11 +67,7 @@ func compareDepth(
 		}
 	case *starlark.Set:
 		if other, ok := right.(*starlark.Set); ok {
-			aligned, err := alignedSet(typed, other)
-			if err != nil {
-				return false, err
-			}
-			return starlark.CompareDepth(op, typed, aligned, depth)
+			return compareSets(op, typed, other)
 		}
 	}
 	return starlark.CompareDepth(op, left, right, depth)
@@ -155,170 +151,28 @@ func compareDicts(
 	return op == syntax.EQL, nil
 }
 
-// A decimal and an equal int have one hash, but the tables of the
-// interpreter also compare the keys, and find the two types different.
-// So before a key goes to a table, the engine gives it the spelling that
-// the table holds. The interpreter's own method can then do the work.
-
-// keyed is a dict or a set, as a table that holds keys.
-type keyed interface {
-	starlark.Iterable
-	Len() int
-}
-
-// holds reports whether a table has a key, as the interpreter compares it.
-func holds(table keyed, key starlark.Value) (bool, error) {
-	if set, ok := table.(*starlark.Set); ok {
-		return set.Has(key)
-	}
-	_, found, err := table.(*starlark.Dict).Get(key)
-	return found, err
-}
-
-// align returns a key in the spelling that a table holds it in.
-//
-// It is the key itself where the table has it, or has no equal one.
-func align(table keyed, key starlark.Value) (starlark.Value, error) {
-	if table.Len() == 0 || !bearsNumber(key) {
-		return key, nil
-	}
-	found, err := holds(table, key)
-	if err != nil || found {
-		return key, err
-	}
-	switch typed := key.(type) {
-	case starlark.Int:
-		other := Decimal{Val: decimal.NewFromBigInt(typed.BigInt(), 0)}
-		if found, err := holds(table, other); err != nil || found {
-			return other, err
+// compareSets compares two sets, where an order says that one has the other.
+func compareSets(
+	op syntax.Token,
+	left, right *starlark.Set,
+) (bool, error) {
+	switch op {
+	case syntax.EQL, syntax.NEQ:
+		if left.Len() != right.Len() {
+			return op == syntax.NEQ, nil
 		}
-	case Decimal:
-		if !typed.Val.IsInteger() {
-			return key, nil
+		same, err := containsAll(right, left.Elements())
+		return same == (op == syntax.EQL), err
+	case syntax.LT, syntax.LE:
+		if left.Len() > right.Len() ||
+			op == syntax.LT && left.Len() == right.Len() {
+			return false, nil
 		}
-		other := starlark.MakeBigInt(typed.BigInt())
-		if found, err := holds(table, other); err != nil || found {
-			return other, err
-		}
-	case starlark.Tuple:
-		// A tuple can hold numbers in any of its places.
-		iter := table.Iterate()
-		defer iter.Done()
-		var held starlark.Value
-		for iter.Next(&held) {
-			if same, err := Equal(held, key); err != nil || same {
-				return held, err
-			}
-		}
+		return containsAll(right, left.Elements())
 	}
-	return key, nil
-}
-
-// bearsNumber reports whether a key is, or has in it, an int or a decimal.
-//
-// No other key can be equal to one of another type.
-func bearsNumber(key starlark.Value) bool {
-	switch typed := key.(type) {
-	case starlark.Int, Decimal:
-		return true
-	case starlark.Tuple:
-		for _, item := range typed {
-			if bearsNumber(item) {
-				return true
-			}
-		}
+	if left.Len() < right.Len() ||
+		op == syntax.GT && left.Len() == right.Len() {
+		return false, nil
 	}
-	return false
-}
-
-// lookup reads a dict by a key in any spelling.
-func lookup(
-	dict *starlark.Dict,
-	key starlark.Value,
-) (starlark.Value, bool, error) {
-	key, err := align(dict, key)
-	if err != nil {
-		return nil, false, err
-	}
-	return dict.Get(key)
-}
-
-// aligner gives a sequence of keys one spelling for each.
-//
-// It is the spelling of the table that the keys go to, and for a key
-// which that table does not have, the spelling that came first.
-type aligner struct {
-	table keyed
-	seen  *starlark.Set
-}
-
-func newAligner(table keyed) *aligner {
-	return &aligner{table: table, seen: new(starlark.Set)}
-}
-
-// key returns the one spelling of a key, and whether it came before.
-func (keys *aligner) key(key starlark.Value) (starlark.Value, bool, error) {
-	key, err := align(keys.table, key)
-	if err != nil {
-		return nil, false, err
-	}
-	key, err = align(keys.seen, key)
-	if err != nil {
-		return nil, false, err
-	}
-	before, err := keys.seen.Has(key)
-	if err != nil || before {
-		return key, before, err
-	}
-	return key, false, keys.seen.Insert(key)
-}
-
-// alignedList returns the items of a sequence, spelled as a table holds them.
-func alignedList(
-	table keyed,
-	items starlark.Iterable,
-) (*starlark.List, error) {
-	keys := newAligner(table)
-	var out []starlark.Value
-	iter := items.Iterate()
-	defer iter.Done()
-	var item starlark.Value
-	for iter.Next(&item) {
-		key, _, err := keys.key(item)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, key)
-	}
-	return starlark.NewList(out), nil
-}
-
-// alignedSet returns a set with its members spelled as a table holds them.
-func alignedSet(table keyed, items *starlark.Set) (*starlark.Set, error) {
-	list, err := alignedList(table, items)
-	if err != nil {
-		return nil, err
-	}
-	out := starlark.NewSet(list.Len())
-	for index := 0; index < list.Len(); index++ {
-		if err := out.Insert(list.Index(index)); err != nil {
-			return nil, err
-		}
-	}
-	return out, nil
-}
-
-// alignedDict returns a dict with its keys spelled as a table holds them.
-func alignedDict(table keyed, items *starlark.Dict) (*starlark.Dict, error) {
-	out := starlark.NewDict(items.Len())
-	for _, item := range items.Items() {
-		key, err := align(table, item[0])
-		if err != nil {
-			return nil, err
-		}
-		if err := out.SetKey(key, item[1]); err != nil {
-			return nil, err
-		}
-	}
-	return out, nil
+	return containsAll(left, right.Elements())
 }

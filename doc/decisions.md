@@ -2650,11 +2650,12 @@ of one type only.
 ### The expression is rewritten, and the interpreter is not
 
 The compiler changes the syntax tree before the resolver reads it.
-A comparison becomes a call of a builtin of the engine. What is indexed,
-sliced, or asked for an attribute goes through another builtin first,
-which gives a string, a list, a tuple, a dict, or a set a view for that
-one step. The names of these builtins start with `$`, so no expression
-can spell one. s-reports compiles the same steps into calls of its own.
+A comparison becomes a call of a builtin of the engine, and so do `in`
+and the operators that sets have. What is indexed, sliced, or asked for
+an attribute goes through another builtin first, which gives a string,
+a list, a dict, or a set a view for that one step. The names of these
+builtins start with `$`, so no expression can spell one.
+s-reports compiles the same steps into calls of its own.
 
 The alternative was a copy of starlark-go with a changed string type.
 A program that gives the engine functions with `WithModule` uses
@@ -2663,20 +2664,31 @@ Every such program would stop compiling, and each release
 of the interpreter would have to be merged by hand.
 
 The price is 0.1 to 0.2 µs for each comparison, index, or method of a dict,
-where the evaluation as a whole takes about 0.3 µs.
-Arithmetic, calls, and names cost what they did.
+whatever the size of the dict, where the evaluation as a whole takes
+about 0.3 µs. Arithmetic, calls, and names cost what they did.
 The sakila example does not build measurably slower.
 
 ### A key is spelled as the table spells it
 
 A decimal and an equal int hash alike, and that is not enough for a dict:
 its table asks `Equal` of two values of different types, and
-the interpreter says no. So a key is changed to the equal key
-that the table has already, and then the table is asked. The first spelling
+the interpreter says no. So a key is changed to the equal key that
+the table has already, and then the table is asked. The first spelling
 of a key is the one that stays, as with `1` and `1.0` in Starlark.
+
+To find that key, the engine asks the table for a key of its own type.
+The table compares it with each key that has the same hash, and it notes
+those that this dialect calls equal. So the search takes what any search
+of the table takes. To compare with every key was the first attempt,
+and a dict of 8,000 tuples took three seconds to make.
+
+Equality does not carry over: `1` is equal to `1.0` and to `decimal("1")`,
+and those two are not equal to each other. A dict can have both as keys,
+and `1` then finds the one that came first, as in s-reports.
 
 ### What a Go function of a program sees
 
 A function of a module gets the values themselves and not views,
-and `starlark.Equal` in it still answers as the interpreter does.
+and so does the `Binary` of a type that the program defines.
+`starlark.Equal` in them still answers as the interpreter does.
 A program that compares a decimal with an int converts one of them first.

@@ -65,6 +65,8 @@
   Before, it was an error, and `amount == 0` was always false.
   A decimal and an equal integer are now one key of a dict
   and one member of a set.
+- Keep a member that the argument of `symmetric_difference` gives twice.
+  Before, `set([1]).symmetric_difference([2, 2])` left the 2 out.
 - Add the `round` function, which gives an integer.
   A parameter, a variable, or a group can no longer have this name.
   Read a record field that has it as `THIS.round`.

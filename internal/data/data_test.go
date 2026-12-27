@@ -73,6 +73,31 @@ func TestReadJSONSkipsByteOrderMarks(test *testing.T) {
 	}
 }
 
+// White space that JSON does not have is no error around the data,
+// whether they are an array or one record on each line.
+func TestReadJSONTrimsAllWhiteSpace(test *testing.T) {
+	const mark = "\ufeff"
+	for _, space := range []string{
+		"\f", "\v", "\u0085", "\u00a0", "\u3000", "\r\n\f\n",
+	} {
+		for _, src := range []string{
+			"{\"a\":1}\n" + space,
+			space + "{\"a\":1}\n",
+			"[{\"a\":1}]" + space,
+			mark + space + "{\"a\":1}\n" + mark + space,
+		} {
+			rows, err := ReadJSON(strings.NewReader(src))
+			if err != nil || len(rows) != 1 {
+				test.Errorf("%q: %v, %v, want one record", src, rows, err)
+			}
+		}
+		rows, err := ReadJSON(strings.NewReader(space))
+		if err != nil || rows != nil {
+			test.Errorf("%q: %v, %v, want no records", space, rows, err)
+		}
+	}
+}
+
 func TestReadJSONNamesUTF16(test *testing.T) {
 	const little, big = "\xff\xfe{\x00}\x00", "\xfe\xff\x00{\x00}"
 	for _, src := range []string{little, big, "\ufeff" + little} {

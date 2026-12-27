@@ -48,7 +48,8 @@ func builtinDict(
 	args starlark.Tuple,
 	kwargs []starlark.Tuple,
 ) (starlark.Value, error) {
-	return callOnKeys(thread, fn, args, kwargs, alignsPairs)
+	args = alignedArguments(new(starlark.Set), args, alignsPairs)
+	return starlark.Call(thread, starlark.Universe["dict"], args, kwargs)
 }
 
 // builtinSet makes a set, where a decimal and an equal int are one member.
@@ -58,26 +59,15 @@ func builtinSet(
 	args starlark.Tuple,
 	kwargs []starlark.Tuple,
 ) (starlark.Value, error) {
-	return callOnKeys(thread, fn, args, kwargs, alignsKeys)
-}
-
-// callOnKeys calls the universal with one spelling for each key
-// of its first argument.
-func callOnKeys(
-	thread *starlark.Thread,
-	fn *starlark.Builtin,
-	args starlark.Tuple,
-	kwargs []starlark.Tuple,
-	how alignment,
-) (starlark.Value, error) {
-	if len(args) == 1 {
-		keys, err := alignArgument(new(starlark.Set), args[0], how)
-		if err != nil {
-			return nil, err
+	if len(args) == 1 && len(kwargs) == 0 {
+		if items, ok := args[0].(starlark.Iterable); ok {
+			out, err := union(new(starlark.Set), starlark.Elements(items))
+			if err == nil {
+				return out, nil
+			}
 		}
-		args = starlark.Tuple{keys}
 	}
-	return starlark.Call(thread, starlark.Universe[fn.Name()], args, kwargs)
+	return starlark.Call(thread, starlark.Universe["set"], args, kwargs)
 }
 
 // ordered is a sort key that compares as the dialect does.

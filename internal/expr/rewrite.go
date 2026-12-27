@@ -12,10 +12,11 @@ import (
 // An expression cannot spell a name with a `$`, so it cannot reach them
 // or have a name of its own that hides them.
 const (
-	viewName      = "$view"
-	dictName      = "$dict"
-	uniqueName    = "$unique"
-	comparePrefix = "$"
+	viewName       = "$view"
+	dictName       = "$dict"
+	uniqueName     = "$unique"
+	memberName     = "$in"
+	operatorPrefix = "$"
 )
 
 // compared are the operators that the engine's own Compare answers.
@@ -28,10 +29,8 @@ var compared = map[syntax.Token]bool{
 	syntax.GE:  true,
 }
 
-// viewedOperators are the operators that sets and dicts have.
-//
-// Their left operand is a view. An int has them too, and is its own view.
-var viewedOperators = map[syntax.Token]bool{
+// combined are the operators that sets and dicts have, and an int too.
+var combined = map[syntax.Token]bool{
 	syntax.MINUS:      true,
 	syntax.PIPE:       true,
 	syntax.AMP:        true,
@@ -46,10 +45,15 @@ func hiddenNames() starlark.StringDict {
 		viewName:   starlark.NewBuiltin(viewName, hiddenView),
 		dictName:   starlark.NewBuiltin(dictName, hiddenDict),
 		uniqueName: starlark.NewBuiltin(uniqueName, hiddenDict),
+		memberName: starlark.NewBuiltin(memberName, hiddenMember),
 	}
 	for op := range compared {
-		name := comparePrefix + op.String()
+		name := operatorPrefix + op.String()
 		names[name] = starlark.NewBuiltin(name, comparison(op))
+	}
+	for op := range combined {
+		name := operatorPrefix + op.String()
+		names[name] = starlark.NewBuiltin(name, combination(op))
 	}
 	return names
 }
@@ -88,6 +92,29 @@ func comparison(op syntax.Token) func(
 		answer, err := Compare(op, args[0], args[1])
 		return starlark.Bool(answer), err
 	}
+}
+
+// combination returns the function of one operator of sets and dicts.
+func combination(op syntax.Token) func(
+	*starlark.Thread, *starlark.Builtin, starlark.Tuple, []starlark.Tuple,
+) (starlark.Value, error) {
+	return func(
+		thread *starlark.Thread,
+		fn *starlark.Builtin,
+		args starlark.Tuple,
+		kwargs []starlark.Tuple,
+	) (starlark.Value, error) {
+		return binary(op, args[0], args[1])
+	}
+}
+
+func hiddenMember(
+	thread *starlark.Thread,
+	fn *starlark.Builtin,
+	args starlark.Tuple,
+	kwargs []starlark.Tuple,
+) (starlark.Value, error) {
+	return member(args[0], args[1])
 }
 
 // hiddenDict makes a dict from a list of pairs.
@@ -201,16 +228,25 @@ func rewriteBinary(node *syntax.BinaryExpr) syntax.Expr {
 	switch {
 	case compared[node.Op]:
 		if !text {
-			return call(node.OpPos, comparePrefix+node.Op.String(),
+			return call(node.OpPos, operatorPrefix+node.Op.String(),
 				node.X, node.Y)
 		}
-	case node.Op == syntax.IN, node.Op == syntax.NOT_IN:
+	case node.Op == syntax.IN:
 		if !text {
-			node.Y = viewed(node.Y)
+			return call(node.OpPos, memberName, node.X, node.Y)
 		}
-	case viewedOperators[node.Op]:
+	case node.Op == syntax.NOT_IN:
+		if !text {
+			return &syntax.UnaryExpr{
+				OpPos: node.OpPos,
+				Op:    syntax.NOT,
+				X:     call(node.OpPos, memberName, node.X, node.Y),
+			}
+		}
+	case combined[node.Op]:
 		if !isLiteral(node.X) && !isLiteral(node.Y) {
-			node.X = viewed(node.X)
+			return call(node.OpPos, operatorPrefix+node.Op.String(),
+				node.X, node.Y)
 		}
 	}
 	return node
@@ -293,6 +329,9 @@ func call(pos syntax.Position, name string, args ...syntax.Expr) syntax.Expr {
 // viewedAttribute reports whether a view answers for an attribute itself.
 func viewedAttribute(name string) bool {
 	if _, dropped := droppedStringMethods[name]; dropped || positioned[name] {
+		return true
+	}
+	if _, found := combining[name]; found || name == "index" || name == "remove" {
 		return true
 	}
 	for _, methods := range alignedMethods {

@@ -39,7 +39,9 @@ func ReadJSON(reader io.Reader) ([]map[string]any, error) {
 	if strings.HasPrefix(text, "\xff\xfe") || strings.HasPrefix(text, "\xfe\xff") {
 		return nil, errors.New("not JSON: it is UTF-16; write it as UTF-8")
 	}
-	records := withoutLineMarks(text)
+	// White space that JSON does not have, such as a form feed,
+	// is no error around the records either.
+	records := strings.TrimSpace(withoutLineMarks(text))
 	text = strings.TrimSpace(text)
 	if text == "" {
 		return nil, nil
