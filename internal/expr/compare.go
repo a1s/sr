@@ -132,23 +132,20 @@ func compareDicts(
 	if left.Len() != right.Len() {
 		return op == syntax.NEQ, nil
 	}
-	for _, item := range left.Items() {
-		theirs, found, err := lookup(right, item[0])
+	same, err := pairsOff(left, right, func(
+		mine, theirs starlark.Value,
+	) (bool, error) {
+		value, _, err := left.Get(mine)
 		if err != nil {
 			return false, err
 		}
-		same := false
-		if found {
-			same, err = compareDepth(syntax.EQL, item[1], theirs, depth-1)
-			if err != nil {
-				return false, err
-			}
+		other, _, err := right.Get(theirs)
+		if err != nil {
+			return false, err
 		}
-		if !same {
-			return op == syntax.NEQ, nil
-		}
-	}
-	return op == syntax.EQL, nil
+		return compareDepth(syntax.EQL, value, other, depth-1)
+	})
+	return same == (op == syntax.EQL), err
 }
 
 // compareSets compares two sets, where an order says that one has the other.
@@ -156,23 +153,24 @@ func compareSets(
 	op syntax.Token,
 	left, right *starlark.Set,
 ) (bool, error) {
+	fits := false
 	switch op {
 	case syntax.EQL, syntax.NEQ:
-		if left.Len() != right.Len() {
-			return op == syntax.NEQ, nil
-		}
-		same, err := containsAll(right, left.Elements())
-		return same == (op == syntax.EQL), err
-	case syntax.LT, syntax.LE:
-		if left.Len() > right.Len() ||
-			op == syntax.LT && left.Len() == right.Len() {
-			return false, nil
-		}
-		return containsAll(right, left.Elements())
+		fits = left.Len() == right.Len()
+	case syntax.LE:
+		fits = left.Len() <= right.Len()
+	case syntax.LT:
+		fits = left.Len() < right.Len()
+	case syntax.GE:
+		fits = left.Len() >= right.Len()
+		left, right = right, left
+	case syntax.GT:
+		fits = left.Len() > right.Len()
+		left, right = right, left
 	}
-	if left.Len() < right.Len() ||
-		op == syntax.GT && left.Len() == right.Len() {
-		return false, nil
+	if !fits {
+		return op == syntax.NEQ, nil
 	}
-	return containsAll(left, right.Elements())
+	held, err := pairsOff(left, right, nil)
+	return held == (op != syntax.NEQ), err
 }

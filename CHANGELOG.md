@@ -67,6 +67,9 @@
   and one member of a set.
 - Keep a member that the argument of `symmetric_difference` gives twice.
   Before, `set([1]).symmetric_difference([2, 2])` left the 2 out.
+- Refuse a value that a set cannot have, such as a list,
+  in the `symmetric_difference` of an empty set too.
+  Before, the first such value was left out with no error.
 - Add the `round` function, which gives an integer.
   A parameter, a variable, or a group can no longer have this name.
   Read a record field that has it as `THIS.round`.

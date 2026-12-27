@@ -3,6 +3,7 @@ package expr
 import (
 	"fmt"
 	"math/rand"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -233,15 +234,259 @@ func TestADecimalAndAnEqualFloatAreTwoKeys(test *testing.T) {
 		{"dict([(decimal('1'), 'd'), (1.0, 'f'), (1, 'i')])",
 			`{1: "i", 1.0: "f"}`},
 		{"set([1.0, decimal('1')]) - set([1])", "set([])"},
-		{"set([1.0, decimal('1')]) & set([1])", "set([1, 1])"},
+		{"len(set([1.0, decimal('1')]) & set([1]))", "2"},
+		{"[type(num) for num in set([1.0, decimal('1')]) & set([1])]",
+			`["float", "decimal"]`},
 		{"set([1.0, decimal('1')]) ^ set([1])", "set([])"},
 		{"set([1.0, decimal('1')]).issubset([1])", "True"},
 		{"set([1]).issuperset([1.0, decimal('1')])", "True"},
 		{"set([1]) == set([1.0, decimal('1')])", "False"},
 		{"set([1]) < set([1.0, decimal('1')])", "True"},
 		{"set([1]) > set([1.0, decimal('1')])", "False"},
+		// It stands for one of them only where members pair off.
+		{"set([1.0, decimal('1')]) == set([1, 5])", "False"},
+		{"set([1, 5]) == set([1.0, decimal('1')])", "False"},
+		{"set([1.0, decimal('1')]) != set([1, 5])", "True"},
+		{"set([1.0, decimal('1')]) <= set([1, 5])", "False"},
+		{"set([1.0, decimal('1')]) < set([1, 5, 6])", "False"},
+		{"set([1.0, decimal('1'), 2]) == set([1, 2.0, decimal('2')])",
+			"False"},
+		{"{1.0: 'a', decimal('1'): 'a'} == {1: 'a', 5: 'a'}", "False"},
+		{"{1: 'a', 5: 'a'} == {1.0: 'a', decimal('1'): 'a'}", "False"},
 		{"set([1, 2]) >= set([decimal('1'), 2.0])", "True"},
 	})
+}
+
+// smallSets returns every set of up to three of these keys.
+// They are spelled in all the ways that a number has, alone and in tuples.
+func smallSets(test *testing.T) (sets []*starlark.Set) {
+	test.Helper()
+	one, _ := ParseDecimal("1")
+	two, _ := ParseDecimal("2")
+	whole, float := starlark.MakeInt(1), starlark.Float(1)
+	keys := []starlark.Value{
+		whole, float, one, starlark.MakeInt(2), starlark.Float(2), two,
+		starlark.Tuple{whole, float}, starlark.Tuple{float, one},
+		starlark.Tuple{one, float}, starlark.Tuple{float, whole},
+		starlark.Tuple{whole, one}, starlark.Tuple{whole, whole},
+	}
+	var extend func(chosen []starlark.Value, from int)
+	extend = func(chosen []starlark.Value, from int) {
+		set, err := union(new(starlark.Set), slices.Values(chosen))
+		if err != nil {
+			test.Fatal(err)
+		}
+		if set.(*starlark.Set).Len() == len(chosen) {
+			sets = append(sets, set.(*starlark.Set))
+		}
+		for index := from; index < len(keys) && len(chosen) < 3; index++ {
+			extend(append(slices.Clip(chosen), keys[index]), index+1)
+		}
+	}
+	extend(nil, 0)
+	return sets
+}
+
+// What the operators of sets promise holds for every pair of small sets.
+func TestTheOperatorsOfSetsKeepTheirPromises(test *testing.T) {
+	compare := func(op syntax.Token, left, right starlark.Value) bool {
+		answer, err := Compare(op, left, right)
+		if err != nil {
+			test.Fatal(err)
+		}
+		return answer
+	}
+	has := func(set *starlark.Set, member starlark.Value) bool {
+		found, err := contains(set, member)
+		if err != nil {
+			test.Fatal(err)
+		}
+		return found
+	}
+	// dict gives each key of a set the same value.
+	dict := func(set *starlark.Set) *starlark.Dict {
+		out := new(starlark.Dict)
+		for key := range set.Elements() {
+			if err := out.SetKey(key, starlark.None); err != nil {
+				test.Fatal(err)
+			}
+		}
+		return out
+	}
+	promises := map[syntax.Token]func(mine, theirs bool) bool{
+		syntax.PIPE:       func(mine, theirs bool) bool { return mine || theirs },
+		syntax.AMP:        func(mine, theirs bool) bool { return mine && theirs },
+		syntax.MINUS:      func(mine, theirs bool) bool { return mine && !theirs },
+		syntax.CIRCUMFLEX: func(mine, theirs bool) bool { return mine != theirs },
+	}
+	sets := smallSets(test)
+	for _, left := range sets {
+		if !compare(syntax.EQL, left, left) {
+			test.Errorf("%v is not equal to itself", left)
+		}
+		for _, right := range sets {
+			same := compare(syntax.EQL, left, right)
+			atMost := compare(syntax.LE, left, right)
+			atLeast := compare(syntax.GE, left, right)
+			if same != compare(syntax.EQL, right, left) ||
+				same == compare(syntax.NEQ, left, right) ||
+				same != compare(syntax.EQL, dict(left), dict(right)) ||
+				same != (atMost && atLeast) ||
+				atMost != compare(syntax.GE, right, left) ||
+				atMost != (same || compare(syntax.LT, left, right)) ||
+				atLeast != (same || compare(syntax.GT, left, right)) {
+				test.Errorf("%v and %v do not compare as one thing",
+					left, right)
+			}
+			for op, promise := range promises {
+				value, err := binary(op, left, right)
+				if err != nil {
+					test.Fatal(err)
+				}
+				out := value.(*starlark.Set)
+				seen := new(starlark.Set)
+				for member := range out.Elements() {
+					if !promise(has(left, member), has(right, member)) {
+						test.Errorf("%v %s %v = %v, with %v in it",
+							left, op, right, out, member)
+					}
+					if has(seen, member) {
+						test.Errorf("%v %s %v = %v, with %v twice",
+							left, op, right, out, member)
+					}
+					if err := seen.Insert(member); err != nil {
+						test.Fatal(err)
+					}
+				}
+				for member := range left.Elements() {
+					if promise(true, has(right, member)) && !has(out, member) {
+						test.Errorf("%v %s %v = %v, without %v",
+							left, op, right, out, member)
+					}
+				}
+				for member := range right.Elements() {
+					if !has(left, member) && promise(false, true) &&
+						!has(out, member) {
+						test.Errorf("%v %s %v = %v, without %v",
+							left, op, right, out, member)
+					}
+				}
+			}
+		}
+	}
+}
+
+// pairUp reports whether some order of the second keys makes each of them
+// equal to the first key in its place, with an equal value.
+func pairUp(test *testing.T, left, right []starlark.Tuple) bool {
+	test.Helper()
+	if len(left) == 0 {
+		return len(right) == 0
+	}
+	for index, theirs := range right {
+		same, err := Equal(left[0], theirs)
+		if err != nil {
+			test.Fatal(err)
+		}
+		rest := slices.Delete(slices.Clone(right), index, index+1)
+		if same && pairUp(test, left[1:], rest) {
+			return true
+		}
+	}
+	return false
+}
+
+// Two tables are equal where their members pair off in some way,
+// and the order in which the members came does not matter.
+func TestTablesAreEqualWhereTheirMembersPairOff(test *testing.T) {
+	one, _ := ParseDecimal("1")
+	spellings := []starlark.Value{
+		starlark.MakeInt(1), starlark.Float(1), one,
+	}
+	var items []starlark.Tuple // a key and a value, as a dict has them
+	for _, first := range spellings {
+		for _, second := range spellings {
+			key := starlark.Tuple{first, second}
+			items = append(items, starlark.Tuple{key, starlark.None},
+				starlark.Tuple{key, starlark.True})
+		}
+	}
+	var dicts []*starlark.Dict
+	var extend func(dict *starlark.Dict)
+	extend = func(dict *starlark.Dict) {
+		dicts = append(dicts, dict)
+		for _, item := range items {
+			found, err := contains(dict, item[0])
+			if err != nil {
+				test.Fatal(err)
+			}
+			if found || dict.Len() == 2 {
+				continue
+			}
+			longer := new(starlark.Dict)
+			for _, held := range append(dict.Items(), item) {
+				if err := longer.SetKey(held[0], held[1]); err != nil {
+					test.Fatal(err)
+				}
+			}
+			extend(longer)
+		}
+	}
+	extend(new(starlark.Dict))
+	members := func(dict *starlark.Dict) *starlark.Set {
+		set := new(starlark.Set)
+		for _, key := range dict.Keys() {
+			if err := set.Insert(key); err != nil {
+				test.Fatal(err)
+			}
+		}
+		return set
+	}
+	keysOnly := func(dict *starlark.Dict) (out []starlark.Tuple) {
+		for _, key := range dict.Keys() {
+			out = append(out, starlark.Tuple{key})
+		}
+		return out
+	}
+	for _, left := range dicts {
+		for _, right := range dicts {
+			for _, tables := range []struct {
+				left, right starlark.Value
+				want        bool
+			}{
+				{left, right, pairUp(test, left.Items(), right.Items())},
+				{members(left), members(right),
+					pairUp(test, keysOnly(left), keysOnly(right))},
+			} {
+				got, err := Equal(tables.left, tables.right)
+				if err != nil {
+					test.Fatal(err)
+				}
+				if got != tables.want {
+					test.Errorf("%v == %v: %v",
+						tables.left, tables.right, got)
+				}
+			}
+		}
+	}
+}
+
+// An empty set takes nothing away, and does not look at what it is given.
+func TestAnEmptySetHasNoDifference(test *testing.T) {
+	checkAll(test, [][2]string{
+		{"set([]).difference([[1]])", "set([])"},
+		{"set([]).issubset([[1]])", "True"},
+	})
+	for _, src := range []string{
+		"set([1]).difference([1, [1]])",
+		"set([]).symmetric_difference([[1]])",
+		"set([]).union([[1]])",
+	} {
+		got := evalError(test, src).Error()
+		if !strings.Contains(got, "unhashable type: list") {
+			test.Errorf("%s: %q", src, got)
+		}
+	}
 }
 
 // A method that takes an item out takes the one that it found.

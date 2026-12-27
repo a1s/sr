@@ -2686,6 +2686,15 @@ Equality does not carry over: `1` is equal to `1.0` and to `decimal("1")`,
 and those two are not equal to each other. A dict can have both as keys,
 and `1` then finds the one that came first, as in s-reports.
 
+So two sets of one size can each be in the other and still not be the same:
+`1.0` and `decimal("1")` are both in the set of `1` and `5`. Two sets
+or two dicts are equal when their members can pair off, each with one
+of its own. So the answer is the same from both sides, and in any order
+of the members. `<=` and its like follow the same rule, and `issubset`
+asks only whether each member is there. s-reports asks only that for `==`
+too, so there the set of those two is equal to the set of `1` and `5`,
+and not the other way round.
+
 ### What a Go function of a program sees
 
 A function of a module gets the values themselves and not views,

@@ -149,32 +149,170 @@ func containsAll(table keyed, keys iter.Seq[starlark.Value]) (bool, error) {
 	return true, nil
 }
 
+// find returns the key of a table that is equal to a key, if it has one.
+//
+// It is the first one of the table where it has more than one. Only that
+// case, which needs a decimal and an equal float in one table, goes through
+// all the keys.
+func find(
+	table keyed,
+	key starlark.Value,
+) (starlark.Value, bool, error) {
+	found, err := equalKeys(table, key)
+	switch {
+	case err != nil || len(found) == 0:
+		return nil, false, err
+	case len(found) == 1:
+		return found[0], true, nil
+	}
+	for held := range starlark.Elements(table) {
+		same, err := Equal(key, held)
+		if err != nil || same {
+			return held, same, err
+		}
+	}
+	return nil, false, nil
+}
+
 // align returns a key in the spelling that a table holds it in.
 //
-// It is the key itself where the table has no equal one, and the first one
-// of the table where it has more than one. Only that case, which needs
-// a decimal and an equal float in one table, goes through all the keys.
+// It is the key itself where the table has no equal one.
 func align(table keyed, key starlark.Value) (starlark.Value, error) {
 	if table.Len() == 0 || !bearsNumber(key) {
 		return key, nil
 	}
-	found, err := equalKeys(table, key)
-	switch {
-	case err != nil || len(found) == 0:
+	held, found, err := find(table, key)
+	if err != nil || !found {
 		return key, err
-	case len(found) == 1:
-		return found[0], nil
 	}
-	for held := range starlark.Elements(table) {
-		same, err := Equal(key, held)
+	return held, nil
+}
+
+// pairsOff reports whether each key of a table has an equal key of its own
+// in another one, and whether the two agree. A nil agree takes any two.
+//
+// To be in the other table is not enough. The int 1 is equal
+// to the float 1.0 and to the decimal 1, and it can stand
+// for one of them only: a set of those two is not the set of 1 and 5.
+func pairsOff(
+	from, to keyed,
+	agree func(mine, theirs starlark.Value) (bool, error),
+) (bool, error) {
+	// The interpreter finds the pair of most keys, and there is only one.
+	loose := new(starlark.Set)
+	for key := range starlark.Elements(from) {
+		same, err := holds(to, key)
+		if err == nil && same && agree != nil {
+			same, err = agree(key, key)
+		}
 		if err != nil {
-			return key, err
+			return false, err
 		}
 		if same {
-			return held, nil
+			continue
+		}
+		if !bearsNumber(key) {
+			return false, nil
+		}
+		found, err := contains(to, key)
+		if err != nil || !found {
+			return false, err
+		}
+		if err := loose.Insert(key); err != nil {
+			return false, err
 		}
 	}
-	return key, nil
+	if loose.Len() == 0 {
+		return true, nil
+	}
+	pairs := &pairing{
+		to: to, agree: agree, loose: loose, owners: new(starlark.Dict),
+	}
+	for key := range starlark.Elements(from) {
+		free, err := loose.Has(key)
+		if err == nil && !free {
+			err = pairs.owners.SetKey(key, key)
+		}
+		if err != nil {
+			return false, err
+		}
+	}
+	for key := range loose.Elements() {
+		placed, err := pairs.place(key, new(starlark.Set))
+		if err != nil || !placed {
+			return false, err
+		}
+	}
+	return true, nil
+}
+
+// pairing gives keys of one table a partner each in another one.
+type pairing struct {
+	to    keyed
+	agree func(mine, theirs starlark.Value) (bool, error)
+	// loose has the keys that do not pair as the interpreter pairs them.
+	loose *starlark.Set
+	// owners has the key that each taken key of the other table goes with.
+	owners *starlark.Dict
+}
+
+// place finds a partner for a key, and reports whether there is one.
+//
+// Where another key has that partner, it moves to a different one if it can.
+// So the answer does not depend on the order of the keys. The keys in tried
+// are those that this search has asked for already.
+func (pairs *pairing) place(
+	mine starlark.Value,
+	tried *starlark.Set,
+) (bool, error) {
+	partners, err := equalKeys(pairs.to, mine)
+	if err != nil {
+		return false, err
+	}
+	for _, theirs := range partners {
+		if seen, err := tried.Has(theirs); err != nil {
+			return false, err
+		} else if seen {
+			continue
+		}
+		if fits, err := pairs.fits(mine, theirs); err != nil {
+			return false, err
+		} else if !fits {
+			continue
+		}
+		if err := tried.Insert(theirs); err != nil {
+			return false, err
+		}
+		owner, taken, err := pairs.owners.Get(theirs)
+		if err == nil && taken {
+			var moved bool
+			moved, err = pairs.place(owner, tried)
+			taken = !moved
+		}
+		if err != nil {
+			return false, err
+		}
+		if !taken {
+			return true, pairs.owners.SetKey(theirs, mine)
+		}
+	}
+	return false, nil
+}
+
+// fits reports whether two equal keys agree.
+func (pairs *pairing) fits(mine, theirs starlark.Value) (bool, error) {
+	if pairs.agree == nil {
+		return true, nil
+	}
+	same, err := starlark.Equal(mine, theirs)
+	if err != nil {
+		return false, err
+	}
+	if same { // The two were asked before, and a loose key did not agree.
+		loose, err := pairs.loose.Has(mine)
+		return !loose, err
+	}
+	return pairs.agree(mine, theirs)
 }
 
 // lookup reads a dict by a key in any spelling.
@@ -330,6 +468,9 @@ func difference(
 	other iter.Seq[starlark.Value],
 ) (starlark.Value, error) {
 	out := copied(set)
+	if out.Len() == 0 {
+		return out, nil // whatever the other has, a list in it included
+	}
 	for member := range other {
 		if _, err := remove(out, member); err != nil {
 			return nil, err
@@ -355,6 +496,10 @@ func remove(set *starlark.Set, value starlark.Value) (bool, error) {
 }
 
 // intersection returns the members that both have.
+//
+// Of an int and an equal float, it takes the one that the other operand has,
+// as the interpreter does. A member that is equal to two of the set
+// stands for both, and those two come as the set has them.
 func intersection(
 	set *starlark.Set,
 	other iter.Seq[starlark.Value],
@@ -365,16 +510,16 @@ func intersection(
 		if err != nil {
 			return nil, err
 		}
-		for _, held := range found {
-			// Of an int and an equal float, the interpreter takes
-			// the one that the other operand has.
-			same, err := starlark.Equal(member, held)
+		if len(found) == 1 {
+			same, err := starlark.Equal(member, found[0])
 			if err != nil {
 				return nil, err
 			}
 			if same {
-				held = member
+				found[0] = member
 			}
+		}
+		for _, held := range found {
 			if err := out.Insert(held); err != nil {
 				return nil, err
 			}
