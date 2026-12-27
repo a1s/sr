@@ -56,6 +56,28 @@
   Before, a relative path was not read from the directory of the printout.
 - When a printout is read, keep the absolute paths of all platforms.
   Before, Windows read `/usr/share` as a relative path.
+- Count the characters of a string, not its bytes, in `len`, an index,
+  a slice, and the positions that methods such as `find` take and give.
+  Before, `title[:20]` could cut a character in two.
+- Remove the `elems` and `elem_ords` methods of strings.
+  Use `codepoints` and `codepoint_ords`. Bytes keep `elems`.
+- Compare a decimal with an integer by value, so that `amount > 0` works.
+  Before, it was an error, and `amount == 0` was always false.
+  A decimal and an equal integer are now one key of a dict
+  and one member of a set.
+- Add the `round` function, which gives an integer.
+  A parameter, a variable, or a group can no longer have this name.
+  Read a record field that has it as `THIS.round`.
+- Let `abs` take a decimal.
+- Write all the digits of a decimal with `%e` and `%g`, and round halves
+  away from zero. Before, these formats changed it to a float.
+- Skip `None` in the `sum`, `avg`, `min`, `max`, `std`, `var`, and `chain`
+  variables. Before, a `None` among other values was an error.
+- Refuse a dimension that is not finite, such as `#inf` or `1e400`.
+- Refuse hexadecimal numbers, `inf`, and `nan` in dimensions and colours
+  that are strings.
+- Skip the byte order marks at the start of the data and of its lines.
+- Say in the error when the data are UTF-16.
 - Update dependencies.
 
 ## [0.2.0] - 2026-11-08

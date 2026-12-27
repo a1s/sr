@@ -725,8 +725,9 @@ This is a departure from `starlark-go`, whose string is a Go string and
 therefore a sequence of bytes. It is not a departure from Starlark: the Rust and
 Java implementations both count codepoints, and the byte reading is an artifact
 of one host language rather than a property of the language being hosted.
-This engine is built on `starlark-go`, so the departure costs it a patched
-copy of that interpreter's string type rather than a line of configuration.
+This engine is built on `starlark-go`, so the departure costs it
+[a step of its own](decisions.md#what-the-interpreter-would-answer-otherwise)
+when an expression is compiled, rather than a line of configuration.
 That is the price of the rule, and the rule is worth it: what it buys is
 every template that slices text behaving the same way in both engines.
 

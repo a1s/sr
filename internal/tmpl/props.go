@@ -2,8 +2,10 @@ package tmpl
 
 import (
 	"fmt"
+	"math"
 	"path"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/a1s/sr/internal/expr"
@@ -225,7 +227,13 @@ func (pr *props) dim(key string) geom.Opt {
 
 func (pr *props) dimValue(key string, value kdl.Value) geom.Opt {
 	if num, isNum := value.Number(); isNum {
-		return geom.Val(geom.Round(num))
+		points, err := geom.Points(num)
+		if err != nil {
+			pr.psr.errf(pr.node, key, "bad dimension %s: %v",
+				writtenNumber(num), err)
+			return geom.Unset()
+		}
+		return geom.Val(points)
 	}
 	if text, isStr := value.Text(); isStr {
 		num, err := geom.ParseDim(text)
@@ -237,6 +245,21 @@ func (pr *props) dimValue(key string, value kdl.Value) geom.Opt {
 	}
 	pr.psr.errf(pr.node, key, "want a dimension, got %s", value.Kind)
 	return geom.Unset()
+}
+
+// writtenNumber spells a number as a template can write it.
+//
+// KDL has keywords for the numbers that are not finite.
+func writtenNumber(num float64) string {
+	switch {
+	case math.IsNaN(num):
+		return "#nan"
+	case math.IsInf(num, 1):
+		return "#inf"
+	case math.IsInf(num, -1):
+		return "#-inf"
+	}
+	return strconv.FormatFloat(num, 'g', -1, 64)
 }
 
 func (pr *props) dimDefault(key string, def float64) float64 {

@@ -455,3 +455,21 @@ func TestARollbackPutsBackWhatAResetCleared(test *testing.T) {
 		{"r5 105", "F [5] [5] 105"},
 	})
 }
+
+// A decimal and an equal int are one group key, as they are one dict key.
+func TestADecimalKeyAndAnEqualIntAreOneRun(test *testing.T) {
+	source := loopTemplate(keyedMembers,
+		`    group "A" expr="decimal(a) if THIS.exact else a" {`+"\n"+
+			band("title", "height=6", said("'run %d' % a"))+
+			band("detail", "height=6", said("'row %d' % a"))+
+			"    }\n")
+	rows := keyedRows(1, 1, 2)
+	for index, exact := range []bool{true, false, false} {
+		rows[index]["exact"] = exact
+	}
+	doc := buildString(test, source, rows)
+	got := joined(lines(doc.Pages[0]))
+	if want := "run 1,row 1,row 1,run 2,row 2"; got != want {
+		test.Errorf("got %s, want %s", got, want)
+	}
+}

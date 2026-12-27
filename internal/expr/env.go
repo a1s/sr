@@ -46,9 +46,21 @@ var Predeclared = starlark.StringDict{
 	"format":   starlark.NewBuiltin("format", builtinFormat),
 	"decimal":  starlark.NewBuiltin("decimal", builtinDecimal),
 	"quantize": starlark.NewBuiltin("quantize", builtinQuantize),
-	// float and int shadow the universals so they also accept a decimal.
+	"round":    starlark.NewBuiltin("round", builtinRound),
+	// The rest shadow the universals. These also accept a decimal.
+	"abs":   starlark.NewBuiltin("abs", builtinAbs),
 	"float": starlark.NewBuiltin("float", builtinFloat),
 	"int":   starlark.NewBuiltin("int", builtinInt),
+	// These count a string in codepoints, and compare a decimal with an int.
+	"dict":    starlark.NewBuiltin("dict", builtinDict),
+	"dir":     starlark.NewBuiltin("dir", viewFirst),
+	"getattr": starlark.NewBuiltin("getattr", viewFirst),
+	"hasattr": starlark.NewBuiltin("hasattr", viewFirst),
+	"len":     starlark.NewBuiltin("len", builtinLen),
+	"max":     starlark.NewBuiltin("max", builtinExtremum),
+	"min":     starlark.NewBuiltin("min", builtinExtremum),
+	"set":     starlark.NewBuiltin("set", builtinSet),
+	"sorted":  starlark.NewBuiltin("sorted", builtinSorted),
 }
 
 // blockedUniversals are Starlark universals the dialect does not offer.
@@ -156,6 +168,49 @@ func builtinQuantize(
 		return nil, fmt.Errorf("quantize(): %d places is out of range", places)
 	}
 	return dec.Quantize(int32(places)), nil
+}
+
+// builtinRound rounds a number to a whole one, half away from zero.
+//
+// The result is an int, where math.round gives a float.
+func builtinRound(
+	thread *starlark.Thread,
+	fn *starlark.Builtin,
+	args starlark.Tuple,
+	kwargs []starlark.Tuple,
+) (starlark.Value, error) {
+	var value starlark.Value
+	err := starlark.UnpackPositionalArgs("round", args, kwargs, 1, &value)
+	if err != nil {
+		return nil, err
+	}
+	switch typed := value.(type) {
+	case starlark.Int:
+		return typed, nil
+	case Decimal:
+		return starlark.MakeBigInt(typed.Quantize(0).BigInt()), nil
+	case starlark.Float:
+		num := float64(typed)
+		if math.IsInf(num, 0) || math.IsNaN(num) {
+			return nil, fmt.Errorf("round(): want a finite number, got %v", typed)
+		}
+		return starlark.NumberToInt(starlark.Float(math.Round(num)))
+	}
+	return nil, fmt.Errorf("round(): want a number, got %s", value.Type())
+}
+
+func builtinAbs(
+	thread *starlark.Thread,
+	fn *starlark.Builtin,
+	args starlark.Tuple,
+	kwargs []starlark.Tuple,
+) (starlark.Value, error) {
+	if len(args) == 1 && len(kwargs) == 0 {
+		if dec, ok := args[0].(Decimal); ok {
+			return Decimal{Val: dec.Val.Abs()}, nil
+		}
+	}
+	return starlark.Call(thread, starlark.Universe["abs"], args, kwargs)
 }
 
 func builtinFloat(

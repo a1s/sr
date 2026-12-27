@@ -32,6 +32,7 @@ can state what is true without also arguing for it.
 - [Barcode colour, and the margin that was missing](#barcode-colour-and-the-margin-that-was-missing)
 - [Lambda, held to the dialect's parameters](#lambda-held-to-the-dialects-parameters)
 - [What a Go program gives the engine](#what-a-go-program-gives-the-engine)
+- [What the interpreter would answer otherwise](#what-the-interpreter-would-answer-otherwise)
 
 ## Relationship to PythonReports
 
@@ -791,7 +792,8 @@ Other confirmed behaviour:
 
 - Integers are arbitrary precision: `123456789012345678901234567890 + 1` is exact.
 - No `**` operator; `2 * 10 ** 3` is a syntax error.
-- No `round` builtin; `math.round` exists.
+- No `round` builtin; `math.round` exists. The engine has since added one,
+  which gives an int.
 - `set` is a **dialect option**, `resolve.AllowSet`. It defaults to `true`
   in the pinned version, but with it false `set([1,2])` fails with "this Starlark
   dialect does not support sets". `calc="set"` depends on it, so the engine sets it
@@ -1655,8 +1657,10 @@ comparison, and there is no hook a value type can use to change that.
 So `amount > 0` does not work on a decimal member and `amount == 0` is
 quietly false. Arithmetic between a decimal and an int is exact, so this is
 an inconsistency, and it is the host dialect's rather than the format's —
-the only honest response was to document it and name the spelling that works,
-`decimal("0")`.
+the only honest response was to document it and name the spelling
+that works, `decimal("0")`. (The two compare now: the engine
+answers a comparison before the interpreter does. See
+[what the interpreter would answer otherwise](#what-the-interpreter-would-answer-otherwise).)
 
 **Barcode quiet zones need a zero-width bar.** A 1-D stripe array alternates
 starting with a bar, and a quiet zone is a leading space. The two are reconciled
@@ -2634,3 +2638,45 @@ A build reads the file in any case, for less than it costs to open
 the face, and equal bytes cannot be out of date. The bytes are compared
 rather than hashed. Comparing them is several times faster than SHA-256,
 and the bytes are in memory with the face already.
+
+## What the interpreter would answer otherwise
+
+Two rules of doc/expressions.md are not starlark-go's: a string
+is a sequence of codepoints, and a decimal compares with an int.
+The type of a value cannot change either answer. A string is a type
+of the interpreter, and `CompareSameType` is asked about two values
+of one type only.
+
+### The expression is rewritten, and the interpreter is not
+
+The compiler changes the syntax tree before the resolver reads it.
+A comparison becomes a call of a builtin of the engine. What is indexed,
+sliced, or asked for an attribute goes through another builtin first,
+which gives a string, a list, a tuple, a dict, or a set a view for that
+one step. The names of these builtins start with `$`, so no expression
+can spell one. s-reports compiles the same steps into calls of its own.
+
+The alternative was a copy of starlark-go with a changed string type.
+A program that gives the engine functions with `WithModule` uses
+the types of go.starlark.net, and those of a copy are different types.
+Every such program would stop compiling, and each release
+of the interpreter would have to be merged by hand.
+
+The price is 0.1 to 0.2 µs for each comparison, index, or method of a dict,
+where the evaluation as a whole takes about 0.3 µs.
+Arithmetic, calls, and names cost what they did.
+The sakila example does not build measurably slower.
+
+### A key is spelled as the table spells it
+
+A decimal and an equal int hash alike, and that is not enough for a dict:
+its table asks `Equal` of two values of different types, and
+the interpreter says no. So a key is changed to the equal key
+that the table has already, and then the table is asked. The first spelling
+of a key is the one that stays, as with `1` and `1.0` in Starlark.
+
+### What a Go function of a program sees
+
+A function of a module gets the values themselves and not views,
+and `starlark.Equal` in it still answers as the interpreter does.
+A program that compares a decimal with an int converts one of them first.

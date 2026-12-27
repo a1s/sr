@@ -598,6 +598,7 @@ func TestIsReserved(test *testing.T) {
 		"time",
 		"format",
 		"len",
+		"round",
 		"print",
 	} {
 		if !IsReserved(name) {

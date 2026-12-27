@@ -1,0 +1,412 @@
+package expr
+
+import (
+	"fmt"
+	"math/rand"
+	"strconv"
+	"strings"
+	"testing"
+
+	"go.starlark.net/starlark"
+)
+
+// checkAll evaluates expressions and compares what each one writes.
+func checkAll(test *testing.T, cases [][2]string) {
+	test.Helper()
+	for _, testCase := range cases {
+		if got := evalStr(test, testCase[0], nil); got != testCase[1] {
+			test.Errorf("%s = %s, want %s", testCase[0], got, testCase[1])
+		}
+	}
+}
+
+// A string is a sequence of codepoints: doc/expressions.md#strings.
+func TestAStringCountsCodepoints(test *testing.T) {
+	checkAll(test, [][2]string{
+		{"len('Šķūnis')", "6"},
+		{"len('')", "0"},
+		{"len(b'Š')", "2"},
+		{"'Šķūnis'[0]", "Š"},
+		{"'Šķūnis'[-4]", "ū"},
+		{"'Šķūnis'[:3]", "Šķū"},
+		{"'Šķūnis'[2:]", "ūnis"},
+		{"'Šķūnis'[-3:-1]", "ni"},
+		{"'Šķūnis'[::2]", "Šūi"},
+		{"'Šķūnis'[::-1]", "sinūķŠ"},
+		{"'Šķūnis'[4:1:-2]", "iū"},
+		{"'Šķūnis'[10:]", ""},
+		{"'a😀b'[1]", "😀"},
+		{"'Šķūnis'.find('n')", "3"},
+		{"'Šķūnis'.find('Š')", "0"},
+		{"'Šķūnis'.find('x')", "-1"},
+		{"'ŠaŠa'.find('a', 2)", "3"},
+		{"'ŠaŠa'.find('a', -4, -2)", "1"},
+		{"'ŠaŠa'.rfind('Š')", "2"},
+		{"'ŠaŠa'.index('a')", "1"},
+		{"'ŠaŠa'.rindex('a')", "3"},
+		{"'ŠaŠa'.count('Š', 1)", "1"},
+		{"'ŠaŠa'.count('Š', None, 2)", "1"},
+		{"'Šķūnis'.startswith('ū', 2)", "True"},
+		{"'Šķūnis'.endswith('ū', 0, 3)", "True"},
+		{"'ķū' in 'Šķūnis'", "True"},
+		{"sorted(['ŠŠ', 'abc', 'x'], key=len)", `["x", "ŠŠ", "abc"]`},
+		{"max('ŠŠ', 'abc', key=len)", "abc"},
+		// A method keeps the name of its type.
+		{"str('Š'.find)", "<built-in method find of string value>"},
+		{"str(len)", "<built-in function len>"},
+		// Bytes are bytes.
+		{"list(b'Š'.elems())", "[197, 160]"},
+		{"len(b'Šk'[1:])", "2"},
+	})
+	for src, want := range map[string]string{
+		"'Šķ'[2]":         "string index 2 out of range [-2:1]",
+		"'Šķ'['a']":       "string index: got string, want int",
+		"'Šķ'[::0]":       "zero is not a valid slice step",
+		"'Šķ'.index('x')": "index: substring not found",
+	} {
+		if got := evalError(test, src).Error(); !strings.Contains(got, want) {
+			test.Errorf("%s: %q, want %q", src, got, want)
+		}
+	}
+}
+
+// A string that is not valid UTF-8 has one codepoint for each wrong byte,
+// and a cut keeps the bytes that it holds.
+func TestASliceKeepsBytesThatAreNotUTF8(test *testing.T) {
+	env := map[string]starlark.Value{"text": starlark.String("Š\xff\xfeb")}
+	if got := evalStr(test, "len(text)", env); got != "4" {
+		test.Errorf("len = %s, want 4", got)
+	}
+	if got := evalStr(test, "text[1:3]", env); got != "\xff\xfe" {
+		test.Errorf("text[1:3] = %q", got)
+	}
+}
+
+func TestAStringHasNoByteMethods(test *testing.T) {
+	for name, instead := range map[string]string{
+		"elems":     "codepoints",
+		"elem_ords": "codepoint_ords",
+	} {
+		got := evalError(test, "'Šķūnis'."+name+"()").Error()
+		if !strings.Contains(got, "use ."+instead) {
+			test.Errorf("%s: %q does not name %s", name, got, instead)
+		}
+		checkAll(test, [][2]string{
+			{fmt.Sprintf("hasattr('a', '%s')", name), "False"},
+			{fmt.Sprintf("getattr('a', '%s', 'none')", name), "none"},
+			{fmt.Sprintf("'%s' in dir('a')", name), "False"},
+			{fmt.Sprintf("'%s' in dir('a')", instead), "True"},
+		})
+	}
+}
+
+// Any slice of any string is what the same slice of its characters is.
+func TestASliceIsASliceOfTheCharacters(test *testing.T) {
+	// nolint:gosec // the seed is fixed, so that a failure repeats
+	source := rand.New(rand.NewSource(1))
+	alphabet := []rune("aŠ€😀")
+	bound := func() string {
+		if source.Intn(4) == 0 {
+			return ""
+		}
+		return strconv.Itoa(source.Intn(15) - 7)
+	}
+	for range 500 {
+		text := make([]rune, source.Intn(7))
+		for index := range text {
+			text[index] = alphabet[source.Intn(len(alphabet))]
+		}
+		step := []string{"", "1", "2", "-1", "-3"}[source.Intn(5)]
+		cut := fmt.Sprintf("[%s:%s:%s]", bound(), bound(), step)
+		quoted := strconv.Quote(string(text))
+		got := evalStr(test, quoted+cut, nil)
+		want := evalStr(test,
+			"''.join(list("+quoted+".codepoints())"+cut+")", nil)
+		if got != want {
+			test.Errorf("%s%s = %q, want %q", quoted, cut, got, want)
+		}
+	}
+}
+
+// A decimal and an int compare as numbers, wherever the two meet:
+// doc/expressions.md#the-decimal-type.
+func TestADecimalComparesWithAnInt(test *testing.T) {
+	checkAll(test, [][2]string{
+		{"decimal('1') > 0", "True"},
+		{"0 < decimal('1')", "True"},
+		{"decimal('0.5') >= 1", "False"},
+		{"1 <= decimal('0.5')", "False"},
+		{"decimal('1') == 1", "True"},
+		{"1 == decimal('1.00')", "True"},
+		{"decimal('1') != 1", "False"},
+		{"decimal('1.5') == 1", "False"},
+		{"123456789012345678901234567890 < " +
+			"decimal('123456789012345678901234567890.1')", "True"},
+		// A float is never equal, and that is not an error.
+		{"decimal('1') == 1.0", "False"},
+		{"1.0 != decimal('1')", "True"},
+		// Inside other values.
+		{"[decimal('1'), 2] == [1, decimal('2.0')]", "True"},
+		{"(decimal('1'), 'b') > (1, 'a')", "True"},
+		{"[1] < [decimal('1'), 0]", "True"},
+		{"{'a': decimal('1')} == {'a': 1}", "True"},
+		{"{decimal('1'): 'a'} == {1: 'a'}", "True"},
+		{"{decimal('1'): 'a'} != {2: 'a'}", "True"},
+		// The functions that compare.
+		{"sorted([decimal('2'), 1, decimal('1.5')])", "[1, 1.5, 2]"},
+		{"sorted([1, decimal('1.5')], reverse=True)", "[1.5, 1]"},
+		{"min(decimal('0.5'), 1)", "0.5"},
+		{"max([1, decimal('0.5')])", "1"},
+		{"max('ab', 'c', key=lambda text: decimal(len(text)))", "ab"},
+		// Lists and tuples.
+		{"1 in [decimal('1.0')]", "True"},
+		{"decimal('2') not in (1, 2)", "False"},
+		{"[decimal('1'), 1].index(1)", "0"},
+		{"[decimal('1'), 1].index(1, 1)", "1"},
+	})
+	for _, src := range []string{
+		"decimal('1') < 1.0", "1.0 >= decimal('1')",
+		"sorted([decimal('1'), 2.0])",
+	} {
+		got := evalError(test, src).Error()
+		if !strings.Contains(got, "cannot mix decimal and float") {
+			test.Errorf("%s: %q", src, got)
+		}
+	}
+	got := evalError(test, "decimal('1') < 'a'").Error()
+	if !strings.Contains(got, "decimal < string not implemented") {
+		test.Errorf("decimal < string: %q", got)
+	}
+}
+
+// A dict or a set has one place for a decimal and an equal int.
+func TestADecimalAndAnEqualIntAreOneKey(test *testing.T) {
+	checkAll(test, [][2]string{
+		{"{decimal('1'): 'd'}.get(1, 'miss')", "d"},
+		{"{decimal('1.00'): 'd'}[1]", "d"},
+		{"{1: 'd'}[decimal('1.0')]", "d"},
+		{"{decimal('1.50'): 'd'}[decimal('1.5')]", "d"},
+		{"{(decimal('1'), 'a'): 'd'}[(1, 'a')]", "d"},
+		{"1 in {decimal('1'): 'd'}", "True"},
+		{"2 in {decimal('1'): 'd'}", "False"},
+		{"{1: 'd'}.pop(decimal('1'))", "d"},
+		{"{1: 'd'}.setdefault(decimal('1'), 'e')", "d"},
+		// The first spelling of a key stays, and the last value.
+		{"dict([(1, 'a'), (decimal('1'), 'b')])", `{1: "b"}`},
+		{"{key: 'a' for key in [decimal('1'), 1]}", `{1: "a"}`},
+		{"{1: 'a'} | {decimal('1'): 'b'}", `{1: "b"}`},
+		{"dict(a=1)", `{"a": 1}`},
+		{"list(set([decimal('1.0'), 1, 2]))", "[1.0, 2]"},
+		{"1 in set([decimal('1')])", "True"},
+		{"len(set([1, 2]) | set([decimal('1')]))", "2"},
+		{"list(set([1, 2]) & set([decimal('1')]))", "[1]"},
+		{"list(set([1, 2]) - set([decimal('1')]))", "[2]"},
+		{"list(set([1, 2]) ^ set([decimal('1'), 3]))", "[2, 3]"},
+		{"len(set([1]).union([decimal('1'), decimal('1.0')]))", "1"},
+		{"list(set([1, 2]).difference([decimal('1')]))", "[2]"},
+		{"set([decimal('1')]).issubset([1, 2])", "True"},
+		{"set([decimal('1')]) == set([1])", "True"},
+		{"set([decimal('1')]) < set([1, 2])", "True"},
+	})
+	got := evalError(test, "{1: 'a', decimal('1'): 'b'}").Error()
+	if !strings.Contains(got, "duplicate key") {
+		test.Errorf("a key that comes twice: %q", got)
+	}
+}
+
+// An int has the operators of a set too, and keeps them.
+func TestTheOperatorsOfASetStillTakeInts(test *testing.T) {
+	env := map[string]starlark.Value{
+		"left": starlark.MakeInt(6), "right": starlark.MakeInt(3),
+	}
+	for src, want := range map[string]string{
+		"left - right": "3", "left | right": "7",
+		"left & right": "2", "left ^ right": "5",
+	} {
+		if got := evalStr(test, src, env); got != want {
+			test.Errorf("%s = %s, want %s", src, got, want)
+		}
+	}
+}
+
+func TestEqualDecimalsHashAlike(test *testing.T) {
+	for _, texts := range [][2]string{
+		{"1", "1.00"}, {"1.5", "1.500"}, {"0", "0.000"}, {"-2.50", "-2.5"},
+		{"1e3", "1000"}, {"1e-2", "0.01"},
+	} {
+		left, _ := ParseDecimal(texts[0])
+		right, _ := ParseDecimal(texts[1])
+		first, err := left.Hash()
+		if err != nil {
+			test.Fatal(err)
+		}
+		if second, _ := right.Hash(); first != second {
+			test.Errorf("%s and %s have two hashes", texts[0], texts[1])
+		}
+	}
+	one, _ := ParseDecimal("1.0")
+	left, _ := one.Hash()
+	if right, _ := starlark.MakeInt(1).Hash(); left != right {
+		test.Error("the decimal 1.0 and the int 1 have two hashes")
+	}
+}
+
+func TestRoundGoesAwayFromZero(test *testing.T) {
+	checkAll(test, [][2]string{
+		{"round(1.5)", "2"},
+		{"round(2.5)", "3"},
+		{"round(-2.5)", "-3"},
+		{"round(0.49999999999999994)", "0"},
+		{"round(7)", "7"},
+		{"round(1e20)", "100000000000000000000"},
+		{"round(decimal('2.5'))", "3"},
+		{"round(decimal('-2.5'))", "-3"},
+		{"type(round(decimal('2.5')))", "int"},
+		{"math.round(2.5)", "3.0"},
+	})
+	for _, src := range []string{
+		"round('2')", "round(True)", "round(2.55, 1)", "round(float('inf'))",
+	} {
+		_ = evalError(test, src)
+	}
+}
+
+func TestAbsTakesADecimal(test *testing.T) {
+	checkAll(test, [][2]string{
+		{"abs(decimal('-1.50'))", "1.50"},
+		{"abs(-2)", "2"},
+		{"abs(-2.5)", "2.5"},
+	})
+	_ = evalError(test, "abs('a')")
+}
+
+// The float conversions write the digits that a decimal has:
+// doc/expressions.md#the-format-property.
+func TestADecimalFormatsWithItsOwnDigits(test *testing.T) {
+	const long = "123456789012345678901234567890.12"
+	for _, testCase := range []struct{ spec, number, want string }{
+		{"%e", long, "1.234568e+29"},
+		{"%.30e", long, "1.234567890123456789012345678901e+29"},
+		{"%.31e", long, "1.2345678901234567890123456789012e+29"},
+		{"%.33e", long, "1.234567890123456789012345678901200e+29"},
+		{"%g", long, "1.2345678901234567890123456789012e+29"},
+		{"%.31g", long, "123456789012345678901234567890.1"},
+		{"%.1e", "1.25", "1.3e+00"}, // half away from zero
+		{"%.0e", "-25", "-3e+01"},
+		{"%.2e", "9.999", "1.00e+01"},
+		{"%.2g", "9.99", "10"},
+		{"%.2g", "99.9", "1e+02"},
+		{"%g", "123456.5", "123456.5"},
+		{"%g", "1000000", "1e+06"},
+		{"%g", "0.0001", "0.0001"},
+		{"%g", "0.00001", "1e-05"},
+		{"%g", "0", "0"},
+		{"%.3g", "0.00", "0"},
+		{"%e", "0", "0.000000e+00"},
+		{"%.3G", "1234567", "1.23E+06"},
+		{"%.1E", "1234567", "1.2E+06"},
+		{"%#.3g", "1", "1.00"},
+		{"%#g", "0.5", "0.500000"},
+		{"%#g", "0", "0.00000"},
+		{"%#.0e", "5", "5.e+00"},
+		{"%+012.2e", "1.5", "+0001.50e+00"},
+		{"%-12.3g|", "1.5", "1.5         |"},
+		{"%.2e", "1e400", "1.00e+400"},
+		{"%.1g", "0.00095", "0.001"},
+	} {
+		dec, err := ParseDecimal(testCase.number)
+		if err != nil {
+			test.Fatal(err)
+		}
+		got, err := Format(testCase.spec, []starlark.Value{dec})
+		if err != nil {
+			test.Errorf("%s of %s: %v", testCase.spec, testCase.number, err)
+		} else if got != testCase.want {
+			test.Errorf("%s of %s = %q, want %q",
+				testCase.spec, testCase.number, got, testCase.want)
+		}
+	}
+}
+
+// A decimal has the shape of the float it equals, where the digits are
+// few enough for the float to hold and no rounding is of an exact half.
+func TestADecimalFormatsInTheShapeOfAFloat(test *testing.T) {
+	// nolint:gosec // the seed is fixed, so that a failure repeats
+	source := rand.New(rand.NewSource(2))
+	for range 3000 {
+		digits := strconv.Itoa(1 + source.Intn(999_999_999))
+		text := fmt.Sprintf("%s1e%d", digits, source.Intn(24)-16)
+		if source.Intn(2) == 0 {
+			text = "-" + text
+		}
+		dec, err := ParseDecimal(text)
+		if err != nil {
+			test.Fatal(err)
+		}
+		num, err := strconv.ParseFloat(text, 64)
+		if err != nil {
+			test.Fatal(err)
+		}
+		flag := []string{"", "#", "+", "0", "-", " "}[source.Intn(6)]
+		prec := []string{"", ".0", ".1", ".4", ".9", ".14"}[source.Intn(6)]
+		verb := string("eEgG"[source.Intn(4)])
+		spec := "%" + flag + "18" + prec + verb
+		got, err := Format(spec, []starlark.Value{dec})
+		if err != nil {
+			test.Fatal(err)
+		}
+		want, err := Format(spec, []starlark.Value{starlark.Float(num)})
+		if err != nil {
+			test.Fatal(err)
+		}
+		if got != want {
+			test.Errorf("%s of %s = %q, and of the float %q",
+				spec, text, got, want)
+		}
+	}
+}
+
+// An expression cannot name what the compiler puts into it,
+// and a name of its own does not get in the way.
+func TestTheCompilersNamesAreOutOfReach(test *testing.T) {
+	for name := range hidden {
+		if _, err := Compile("test", name+"('a')"); err == nil {
+			test.Errorf("%s compiles", name)
+		}
+		if IsReserved(name) || Predeclared.Has(name) {
+			test.Errorf("%s is a name of the dialect", name)
+		}
+	}
+	checkAll(test, [][2]string{
+		{"(lambda view, dict: view[0] + dict)('Šķ', 'a')", "Ša"},
+		{"(lambda text, size=len('Šķ'): text[:size])('ķūnis')", "ķū"},
+		{"[(row, col) for row in range(2) for col in 'Šķ'.codepoints()" +
+			" if row == decimal(1)]", `[(1, "Š"), (1, "ķ")]`},
+		{"{name[0]: len(name) for name in ['Šķ', 'a']}", `{"Š": 2, "a": 1}`},
+	})
+}
+
+func BenchmarkCompare(bench *testing.B) {
+	amount, _ := ParseDecimal("19.99")
+	for _, src := range []string{"amount > 0", "code[:3]", "qty - 1"} {
+		bench.Run(src, func(bench *testing.B) {
+			prog, err := Compile("bench", src)
+			if err != nil {
+				bench.Fatal(err)
+			}
+			values := map[string]starlark.Value{
+				"amount": amount,
+				"code":   starlark.String("Šķūnis"),
+				"qty":    starlark.MakeInt(5),
+			}
+			args := []starlark.Value{values[prog.Params[0]]}
+			thread := &starlark.Thread{}
+			bench.ReportAllocs()
+			for bench.Loop() {
+				if _, err := prog.Call(thread, args); err != nil {
+					bench.Fatal(err)
+				}
+			}
+		})
+	}
+}
