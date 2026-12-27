@@ -645,7 +645,7 @@ the engine ignores it.
 
 A parameter value arriving as text is parsed according to `type`,
 whether it comes from `--param NAME=VALUE`, from `default`,
-or as a `str` from [the library](#parameter-values-from-the-library):
+or as a string from [the library](#parameter-values-from-the-library):
 
 | `type` | Accepted text |
 |---|---|
@@ -680,50 +680,44 @@ declared `type`; a mismatch is an error naming the parameter.
 
 #### Parameter values from the library
 
-> **Not in this engine's library yet.** This section describes the
-> library of [s-reports](https://github.com/a1s/sr.py), the Python
-> implementation. Here `WithTextParam` gives a value as text, parsed
-> as above, and `WithParam` gives a value that must already have
-> the declared type.
-
-A program that builds through `sr.api` gives the values in `Options.params`,
-by name. A `str` there is text, and is parsed as a `--param` value is,
+A program gives a value with the build option `WithParam`, by name.
+A string there is text, and is parsed as a `--param` value is,
 by `format` where the parameter has one. Any other value is the program's own,
 and is read by the declared `type` as the value of a declared
-[record member](#records-from-the-library) is. The Python types in that
+[record member](#records-from-the-library) is. The Go types in that
 section's table become the same values here, and the same coercion follows.
-So a `date` parameter takes a `datetime.date` or a `datetime.datetime`,
-a `decimal` parameter a `decimal.Decimal`, an `object` parameter a mapping
-or another object with fields, and a `list` parameter a list or a tuple,
-and no text is written for any of them:
+So a `date` parameter takes a `time.Time`, a `decimal` parameter
+a `decimal.Decimal`, an `object` parameter a map or a struct,
+and a `list` parameter a slice, and no text is written for any of them:
 
-```python
-from datetime import date
-from decimal import Decimal
-
-from sr.api import Options
-
-Options(params={"due": date(2026, 1, 2), "min_amount": Decimal("10.00")})
+```go
+out, err := tpl.Build(rows,
+    sr.WithParam("due", time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)),
+    sr.WithParam("min_amount", sr.Decimal("10.00")),
+)
 ```
 
-A `datetime.date` or a `datetime.datetime` is read without `format`.
-It becomes a time, as it does in a record member: a `datetime.date`
-is the start of its day in UTC. A `date` parameter then takes the start
-of that time's day, in the time's own offset, so a `datetime` of
-2 January, 23:30 at +02:00 is 2 January, 00:00 at +02:00.
-A program then needs no format to supply a date, and a template may write
-its `default` in a local format without breaking a build that gives
-the parameter a `date`. Any other value is written as text first,
-as it is in a record member, so a number in a `date` or `datetime` parameter
-is read by `format`: with `format="%Y%m%d"`, `20260102` is 2 January 2026,
-and with no `format` it is an error.
+`WithTextParam` takes text alone. It is what a program uses
+to pass on text that a user typed.
 
-No parameter is `None`, and neither is an `enum.Enum` member whose value
-is `None`. A record member may be `nullable`, but a parameter cannot,
-and leaving the name out is how a caller takes the default. No parameter
-is a `datetime.timedelta` either, since no parameter type is a duration.
-A value that will not read as the declared type is an error naming
-the parameter, as text that does not parse is.
+A `time.Time` is read without `format`. A `date` parameter takes the start
+of its day, in the time's own location, so 2 January, 23:30 at +02:00
+is 2 January, 00:00 at +02:00. A program then needs no format to supply
+a date, and a template may write its `default` in a local format
+without breaking a build that gives the parameter a `time.Time`.
+Any other value is written as text first, as it is in a record member,
+so a number in a `date` or `datetime` parameter is read by `format`:
+with `format="%Y%m%d"`, `20260102` is 2 January 2026, and with
+no `format` it is an error.
+
+No parameter is `nil`, and neither is a nil pointer. A record member
+may be `nullable`, but a parameter cannot, and leaving the name out is
+how a caller takes the default. No parameter is a `time.Duration` either,
+since no parameter type is a duration. A field of a struct that
+an expression has no value for, such as a function or a channel,
+is an error too, where in a record it reads as `None`. A value that will
+not read as the declared type is an error naming the parameter,
+as text that does not parse is.
 
 ### `records`
 
@@ -816,9 +810,15 @@ values the engine computes with:
 | `decimal.Decimal` | a decimal, exactly |
 | `time.Time` | a time, and in a `date` member the start of its day |
 | `string`, `bool`, and the integer and float types | themselves |
+| `*big.Int` | an integer |
 | `json.Number` | the number its digits spell |
 | a map or a struct | a record |
 | a slice or an array | a list |
+| a pointer | what it points to, and `None` where it is nil |
+| `time.Duration`, `[]byte` | a duration, bytes: in a field that no member declares |
+
+A type of the program's own is what it is made of: a `type Kind string`
+is a string.
 
 A `time.Time` keeps its location, and a member declared `date` takes the
 start of that day in it, so a zone the program chose is the zone the
@@ -832,59 +832,62 @@ value is written as text and read by the declared type, except that a
 time in a `date` or `datetime` member is kept, a record in an `object`
 member, and a slice in a `list` member. An undeclared member keeps the
 type it arrived with, which JSON could not have given it: a decimal stays
-exact, and a time stays a time. An expression reads such a member as
-`THIS["name"]`.
+exact, a time stays a time, and a duration a duration.
+An expression reads such a member as `THIS["name"]`.
+No member type holds a duration or bytes,
+so either is an error in a declared one.
+
+Records and lists nest 100 deep at most, in JSON as well.
+A value deeper than that is an error that names the record and the member.
+So is a value that contains itself, which a struct is
+that a database library loaded with both ends of a relationship:
+an order that points to its customer, whose orders point back.
+This holds for a field that the template does not declare too,
+since a build reads every field of a record.
 
 ### Modules from the library
-
-> **Not in this engine's library yet.** This section describes the
-> library of [s-reports](https://github.com/a1s/sr.py), the Python
-> implementation. A Go program cannot give a load modules of its own
-> yet, so a template built here sees none.
 
 A program that loads a template through the library may give the load
 modules of its own. Every expression of the template can then call
 their functions and read their constants, as it does `math`'s:
 
-```python
-import decimal
+```go
+var factors = map[string]decimal.Decimal{"lb": sr.Decimal("2.20462262")}
 
-from sr.api import build_records
-from sr.template import Options, load
+// convert returns a weight in kilograms in another unit.
+func convert(amount decimal.Decimal, unit string) (decimal.Decimal, error) {
+    factor, ok := factors[unit]
+    if !ok {
+        return decimal.Decimal{}, fmt.Errorf("no such unit: %q", unit)
+    }
+    return amount.Mul(factor), nil
+}
 
-FACTORS = {"lb": decimal.Decimal("2.20462262")}
-
-
-def convert(amount, unit):
-    """Return a weight in kilograms in another unit."""
-    return amount.value * FACTORS[unit]
-
-
-modules = {"units": {"convert": convert, "KINDS": ("length", "mass")}}
-loaded = load("shipment.kdl", Options(modules=modules))
-result = build_records(loaded, rows)
+tpl, err := sr.LoadTemplate("shipment.kdl",
+    sr.WithModule("units", map[string]any{
+        "convert": convert,
+        "KINDS":   []string{"length", "mass"},
+    }))
 ```
 
 ```kdl
 field expr="units.convert(weight, 'lb')" format="%.2f"
 ```
 
-`Options.modules` maps each module's name to its members by name,
-and a member is a function or a constant. `load`, `load_text`,
-and `read` take the modules, and they reach every template the load
-reads, including the ones a [`subreport template=`](#subreport)
-pulls in. `sr.api.build` and `build_records` load a template given
-as a path without modules, so a program that has some loads
-the template first and builds what the load returned.
+`WithModule` gives a module its name and its members by name,
+and a member is a function or a constant. `LoadTemplate`
+and `ParseTemplate` take the option, once for each module,
+and the modules reach every template the load reads, including
+the ones a [`subreport template=`](#subreport) pulls in.
+The command line gives a template no modules.
 What a template sees of a module is
 [expressions.md](expressions.md#application-modules).
 
-**Names.** A module's name is an identifier that is not a Python
-keyword, does not begin with `_`, and is not a name every expression
+**Names.** A module's name is an identifier that is not a keyword,
+does not begin with `_`, and is not a name every expression
 has already, such as `math`, `len`, or `PAGE_NUMBER`. A member's name
-is an identifier that is not a keyword. A name that breaks a rule is
-a `ValueError` from the load, and a name that is not a string,
-or a module that is not a mapping, is a `TypeError`. Either is raised
+is an identifier that is not a keyword. No two modules have one name.
+A name that breaks a rule is an error of the load, and is returned
 before any file is read, since the mistake is the program's rather
 than the template's. A `parameter` or `variable` named like a module,
 or a group whose `_COUNT` or `_PAGE_NUMBER` name is a module's,
@@ -892,30 +895,54 @@ is a [validation](#validation) error instead, since that one names
 the declaration in the template.
 
 **Constants** are converted when the template loads, as
-a [record's values](#records-from-the-library) are: a tuple becomes
-a list, and a `decimal.Decimal` an exact decimal. One with no
-counterpart, such as a set, is a `TypeError` from the load.
+a [record's values](#records-from-the-library) are: a slice becomes
+a list, and a `decimal.Decimal` an exact decimal. A `time.Duration`
+becomes a duration, and a `[]byte` bytes. One with no
+counterpart, such as a channel, is an error of the load.
 Every build of the loaded template reads what the constant became,
-and changing the mapping after the load changes nothing.
+and changing the map or the slice after the load changes nothing.
 
-**Functions** are called with the arguments as the engine holds them,
-not converted to Python's types: an exact decimal is `sr.expr.Decimal`,
-whose `value` is a `decimal.Decimal`, a time is `sr.expr.Time`,
-a record is `sr.expr.Record`, and a module is `sr.expr.Namespace`.
-A lambda the template passes may be called. A function gets only
-the arguments the expression passes, and no other name the
-expression could read. For the engine's own rules, `sr.expr`
-exports `truthy`, `format_value`, `apply_format`, and `type_name`.
+**Functions** are ordinary Go functions. One returns a value,
+or a value and an `error`, and a function of another shape
+is an error of the load. Its arguments are given by position,
+and each is converted to the type the function declares:
+
+| Declared | Takes |
+|---|---|
+| `decimal.Decimal` | a decimal or an integer |
+| a float type | a float or an integer |
+| an integer type, `*big.Int` | an integer that fits it |
+| `string`, `bool`, `[]byte` | a string, a boolean, bytes |
+| `time.Time`, `time.Duration` | a time, a duration |
+| a slice | a list, a tuple, or a set, each element converted |
+| a map with string keys | a record, or a dict whose keys are strings |
+| a struct | the same, by the field names [records](#records-from-the-library) have; a name the struct lacks is left out |
+| a pointer to one of these | the same, or `None`, which is `nil` |
+| `any` | any value, as the nearest Go type: `int64` or `*big.Int`, `float64`, `decimal.Decimal`, `time.Time`, `map[string]any`, `[]any`, and so on |
+| `starlark.Value`, or a type that implements it | the engine's own value |
+
+Nothing else is converted: text is not read as a number, and a float
+is not made a decimal. An argument that does not fit is an error that names
+the function and the argument. The last parameter may be variadic.
+A type that no value of an expression has, such as a channel,
+is refused when the template loads.
+
+A `*starlark.Builtin` of [go.starlark.net](https://pkg.go.dev/go.starlark.net/starlark)
+is a function too, and is for what a Go function cannot do. It reads
+its own arguments, so it can take them by name, and it has the thread
+that calling a lambda takes. Its arguments are the engine's own values:
+`sr.GoValue` converts one to a Go value, and `sr.StarlarkValue` converts
+a Go value to what the builtin returns.
+
+A function gets only the arguments the expression passes, and no other
+name the expression could read.
 
 What a function returns is converted as a record's values are,
-including what is inside the engine's own records and lists.
-A function, a builtin, a module, a set, or bytes that the template
-passed the function comes back as it was. A dict becomes a record,
-as it does in a record's values, even one the template passed,
-and so does a tuple become a list, except as a set's element
-or a dict's key, where it stays a tuple, since a list could not be one.
+with a duration and bytes kept as in a constant. A function that takes
+and returns a `starlark.Value` gives the template back what it passed.
 A result with no counterpart is an error that names the function,
-and so is an exception the function raises. Either stops the build
+and so is an error the function returns, which `errors.Is` finds
+in what the build returns, and so is a panic. Each stops the build
 with an error naming the node, the property, and the record,
 as for any expression that fails.
 
@@ -936,11 +963,15 @@ way is to read what the build needs first and look it up in memory.
 Two builds of one loaded template call the functions again, and those
 may answer differently in the second build.
 
+One loaded template may be built in several goroutines at once,
+and then its functions are called in all of them. A function
+that writes to what it shares has to guard it.
+
 **The template is not trusted with the program's code.** It can call
 a function and read a constant, and nothing else: a function has no
 attribute an expression can reach, and a result is converted before
 the expression sees it, so no object of the program's enters it.
-The function runs as ordinary Python with the program's rights,
+The function runs as ordinary Go with the program's rights,
 and it should treat its arguments as input that a template's author
 chose.
 
@@ -1822,9 +1853,10 @@ Any of those three carries one wherever it sits, a `columns` block included.
 
 A host band suppressed by `printwhen` runs none of its subreports, and
 a subreport whose `when` is false does not run. `data` yields the records
-it runs over, which its own [`records`](#records) coerces; `None` is an
-empty sequence, over which the subreport still runs and prints its title
-and summary -- see [names and values](layout.md#names-and-values).
+it runs over, which its own [`records`](#records) coerces. Each is a record,
+or a dict whose keys are strings. `None` is an empty sequence, over which
+the subreport still runs and prints its title and summary -- see
+[names and values](layout.md#names-and-values).
 
 `template=` is read when this template is read, so one `sr validate`
 checks the whole tree and one load error names whichever file it came from.
@@ -1944,13 +1976,13 @@ a `font` node costs. A process may keep the faces it opened and
 hand one to a later build that asks for the same face, provided
 it is the face opening the file now would give.
 
-s-reports, the Python implementation, keeps a face with the bytes
-it was built from, under the path its file was opened by, spelled
-as the template, the program, or the host spelled it, or under the name
-of its `data` node. The spelling is part of the key because the printout
-records it. A build still reads every font file it uses, and takes
-a kept face only where it read the same bytes from the same place.
-Reading a file costs a small part of what opening a face of it does,
+This engine keeps a face with the bytes it was opened from,
+under the path its file was opened by, spelled as the template,
+the program, or the host spelled it, or under the name of its `data` node.
+The spelling is part of the key because the printout records it.
+A build still reads every font file it uses, and takes a kept face
+only where it read the same bytes from the same place.
+Reading a file costs a quarter or less of what opening a face of it does,
 and it leaves no change unseen: a font rewritten in place with its
 times and size kept, which the [host table](#host-enumeration)
 check cannot see, reads as other bytes. `font` nodes that name
@@ -1962,10 +1994,7 @@ of font files, the file used least recently going first. A font file
 larger than 64 MB is not kept, and the files kept before it stay.
 Only a face a build asked for is kept, not the other faces of its
 collection, and a face that will not open is not kept. A library caller
-releases the kept faces with `sr.api.forget_opened_faces()`.
-
-This engine opens the faces each build needs and keeps none between
-builds, so the question does not arise here.
+releases the kept faces with `sr.ForgetOpenedFaces()`.
 
 ### The family alias table
 
@@ -2156,10 +2185,21 @@ with its size and its times kept, which extracting an archive or a copy
 that preserves times can do, so a caller that rewrites a font in a running
 process has to be able to say so.
 
-This engine enumerates for each build that needs the table and keeps
-nothing between them, so the question does not arise here. The permission
-is written down because it is a property of the specification rather than
-of one engine, and an implementation that takes it is still conforming.
+This engine keeps the table for the life of the process. Each build
+that needs it lists the sources again and compares every file's
+name, size, mode, and modification time, and what the platform
+records besides: the creation time on Windows, and on Linux and macOS
+the inode and the time of the last change of any kind. That last one
+cannot be set, so there even a rewrite that keeps the other times is seen.
+Where anything differs, or a file that could not be read now can be,
+every file is read again. A build reads the face it uses from the file
+and not from the table, and where that face is not the one listed,
+the files are read again too. A library caller that rewrites a font
+in place calls `sr.ForgetHostFonts()`, and the next build that needs
+the table reads every file.
+
+The templates of one document, a report and the subreports it names,
+read one table between them.
 
 **Enumeration diagnostics are not report warnings.** They describe the machine,
 not the document, so they do not enter the [printout's warning
@@ -2173,20 +2213,13 @@ be read is a different matter, and is a warning.
 
 ### Registered typefaces
 
-> **Not in this engine's library yet.** This section describes the
-> library of [s-reports](https://github.com/a1s/sr.py), the Python
-> implementation. A Go program cannot register a typeface yet, so
-> step 2 looks at the host alone.
-
 A program that builds many documents can name the files of a typeface
 before it builds, and spare every build the look at the host
 that step 2 otherwise takes:
 
-```python
-from sr.api import register_typeface
-
-register_typeface("Corporate Sans", "fonts/CorporateSans-Regular.ttf")
-register_typeface("Corporate Sans", "fonts/CorporateSans-Bold.ttf")
+```go
+err := sr.RegisterTypeface("Corporate Sans", "fonts/CorporateSans-Regular.ttf")
+err = sr.RegisterTypeface("Corporate Sans", "fonts/CorporateSans-Bold.ttf")
 ```
 
 **A registered family is looked up among its registered faces,
@@ -2227,7 +2260,7 @@ names a `file`, and setting the text in another face would print
 what neither of them asked for.
 
 Registrations last for the life of the process, and a build reads
-the ones made before it began. `sr.api.forget_typefaces()` drops them.
+the ones made before it began. `sr.ForgetTypefaces()` drops them.
 
 The alias table is still consulted after the host. A template asking
 for `Helvetica` where the program registered Arial looks `Helvetica`

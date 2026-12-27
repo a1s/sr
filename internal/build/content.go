@@ -519,8 +519,7 @@ func (eng *engine) noteMissingGlyphs(face *fontres.Face, node string) {
 			continue
 		}
 		eng.glyphWarned[key] = true
-		eng.warn(printout.WarnGlyph, node, eng.recordIndex(), fmt.Sprintf(
-			"the font %q has no glyph for %q, so an empty box is drawn in its place",
-			face.Name, char))
+		eng.warn(printout.WarnGlyph, node, eng.recordIndex(),
+			printout.MissingGlyph(face.Name, char))
 	}
 }

@@ -293,7 +293,7 @@ func (pr *props) expression(key string) *expr.Program {
 
 func (psr *parser) compile(node *kdl.Node, prop, source string, deferrable bool) *expr.Program {
 	where := fmt.Sprintf("%s:%d %s %s", path.Base(psr.file), node.Line, node.Path(), prop)
-	prog, err := expr.Compile(where, source)
+	prog, err := psr.opts.Runtime.Compile(where, source)
 	if err != nil {
 		psr.errf(node, prop, "%v", err)
 		return nil

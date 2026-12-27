@@ -18,7 +18,7 @@ import (
 
 	"github.com/a1s/sr/internal/build"
 	"github.com/a1s/sr/internal/data"
-	"github.com/a1s/sr/internal/expr"
+	"github.com/a1s/sr/internal/host"
 	"github.com/a1s/sr/internal/tmpl"
 	"github.com/a1s/sr/meta"
 	"github.com/a1s/sr/pdf"
@@ -42,7 +42,11 @@ type Template struct {
 // content sources, and expression syntax are all load-time diagnostics
 // rather than surprises mid-report.
 func LoadTemplate(path string, options ...LoadOption) (*Template, error) {
-	report, err := tmpl.LoadWith(path, loadOptions(options))
+	opts, err := loadOptions(options)
+	if err != nil {
+		return nil, err
+	}
+	report, err := tmpl.LoadWith(path, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -51,10 +55,17 @@ func LoadTemplate(path string, options ...LoadOption) (*Template, error) {
 
 // LoadOption configures a load.
 //
-// The two choices a load offers are about names the format does
-// not define, which is the one thing a template can carry that an
-// engine has to decide what to do with rather than simply read.
-type LoadOption func(*tmpl.LoadOptions)
+// StrictNames and AcceptName are about names the format does not define,
+// which is the one thing a template can carry that an engine has to decide
+// what to do with rather than simply read. WithModule gives the template's
+// expressions functions and constants of the program's own.
+type LoadOption func(*loadSettings)
+
+// loadSettings is what the options of one load ask for.
+type loadSettings struct {
+	tmpl.LoadOptions
+	modules []host.Module
+}
 
 // StrictNames makes every unknown node or property an error.
 //
@@ -62,30 +73,88 @@ type LoadOption func(*tmpl.LoadOptions)
 // each is already a statement that the name is deliberate, which is the
 // only question strictness asks.
 func StrictNames() LoadOption {
-	return func(opts *tmpl.LoadOptions) { opts.StrictNames = true }
+	return func(opts *loadSettings) { opts.StrictNames = true }
 }
 
 // AcceptName takes the named node or property in silence, in every
 // template of the build, as a template's own `accept` node does.
 func AcceptName(names ...string) LoadOption {
-	return func(opts *tmpl.LoadOptions) {
+	return func(opts *loadSettings) {
 		opts.Accept = append(opts.Accept, names...)
 	}
 }
 
-func loadOptions(options []LoadOption) tmpl.LoadOptions {
-	var opts tmpl.LoadOptions
-	for _, option := range options {
-		option(&opts)
+// WithModule gives every expression of the template a module
+// of the program's own, with these functions and constants:
+//
+//	sr.WithModule("units", map[string]any{
+//		"twice": func(number int) int { return number * 2 },
+//		"KINDS": []string{"length", "mass"},
+//	})
+//
+// An expression then calls units.twice(count), and reads units.KINDS.
+// The module reaches the templates that a subreport names, too.
+//
+// A function is a Go function that returns a value, or a value
+// and an error. Its arguments are converted to the types it declares,
+// and its result as a record's value is. It must give the same answer for
+// the same arguments, since a build calls it any number of times and in any
+// order, and it must be safe for concurrent use where builds run concurrently.
+// A *starlark.Builtin is a function too. It reads its own arguments,
+// so it can take them by name, and it can call a lambda.
+//
+// Any other member is a constant, converted when the template loads.
+// See doc/template.md#modules-from-the-library.
+func WithModule(name string, members map[string]any) LoadOption {
+	return func(opts *loadSettings) {
+		opts.modules = append(opts.modules,
+			host.Module{Name: name, Members: members})
 	}
-	return opts
+}
+
+// GoValue returns a value of an expression as a Go value.
+//
+// It is for a *starlark.Builtin in a module, whose arguments are
+// the engine's own. A decimal becomes a decimal.Decimal, a time a time.Time,
+// a record a map[string]any, and a list a []any. A value with no plain
+// Go type, such as a function, comes back as it is.
+func GoValue(value starlark.Value) (any, error) { return data.ToGo(value) }
+
+// StarlarkValue returns a Go value as an expression holds it.
+//
+// It is for a *starlark.Builtin in a module: what it returns, and what
+// it passes to a lambda. The conversion is that of a record's value,
+// and a value with no counterpart is an error.
+func StarlarkValue(value any) (starlark.Value, error) {
+	return data.FromGo(value)
+}
+
+// loadOptions settles what a load was asked for.
+//
+// It converts the modules, so a mistake in one is reported
+// before any file is read.
+func loadOptions(options []LoadOption) (tmpl.LoadOptions, error) {
+	var settings loadSettings
+	for _, option := range options {
+		option(&settings)
+	}
+	runtime, err := host.Runtime(settings.modules)
+	if err != nil {
+		return tmpl.LoadOptions{}, err
+	}
+	settings.Runtime = runtime
+	return settings.LoadOptions, nil
 }
 
 // ParseTemplate reads a template from memory.
 //
 // name is used in diagnostics and as the base for relative paths.
 func ParseTemplate(name, source string, options ...LoadOption) (*Template, error) {
-	report, err := tmpl.LoadStringWith(source, name, loadOptions(options))
+	opts, err := loadOptions(options)
+	if err != nil {
+		return nil, err
+	}
+	report, err := tmpl.LoadStringWith(source, name, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -107,15 +176,20 @@ func (tpl *Template) Name() string { return tpl.report.Name }
 // Option configures a build.
 type Option func(*build.Options)
 
-// WithParam supplies a report parameter as a typed value.
+// WithParam supplies a report parameter as a Go value.
 //
-// Its type must match the parameter's declaration.
+// A string is text, and is parsed as WithTextParam's value is. Any other
+// value is read by the declared type as a record member's value is:
+// a time.Time for a date parameter becomes the start of its day, in its own
+// location, and a struct or a map an object. A value that does not read
+// as the declared type is an error of the build, and so are nil
+// and a duration. See doc/template.md#parameter-values-from-the-library.
 func WithParam(name string, value any) Option {
 	return func(opts *build.Options) {
 		if opts.Values == nil {
-			opts.Values = map[string]starlark.Value{}
+			opts.Values = map[string]any{}
 		}
-		opts.Values[name] = toStarlark(value)
+		opts.Values[name] = value
 	}
 }
 
@@ -336,27 +410,4 @@ func Decimal(text string) decimal.Decimal {
 		panic("sr.Decimal: " + err.Error())
 	}
 	return dec
-}
-
-// toStarlark converts a Go value supplied as a parameter.
-func toStarlark(value any) starlark.Value {
-	switch typed := value.(type) {
-	case starlark.Value:
-		return expr.OwnTimes(typed)
-	case decimal.Decimal:
-		return expr.NewDecimal(typed)
-	case time.Time:
-		return expr.NewTime(typed)
-	case string:
-		return starlark.String(typed)
-	case bool:
-		return starlark.Bool(typed)
-	case int:
-		return starlark.MakeInt(typed)
-	case int64:
-		return starlark.MakeInt64(typed)
-	case float64:
-		return starlark.Float(typed)
-	}
-	return data.Generic(value)
 }

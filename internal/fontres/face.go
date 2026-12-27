@@ -110,7 +110,7 @@ func pickFace(raw []byte, want Style) (*FaceInfo, error) {
 	var first *FaceInfo
 	var firstErr error
 	for at, ld := range loaders {
-		info, err := describe(ld, "", at)
+		info, err := describe(ld, at)
 		if err == nil && info.Style == want {
 			return info, nil
 		}
@@ -127,14 +127,7 @@ func pickFace(raw []byte, want Style) (*FaceInfo, error) {
 // face inside it, so there is nothing left to resolve, and measuring
 // through the same code as the engine is what keeps the two agreeing.
 func Load(raw []byte, index int, size int) (*Face, error) {
-	loaders, err := ot.NewLoaders(bytes.NewReader(raw))
-	if err != nil {
-		return nil, err
-	}
-	if index < 0 || index >= len(loaders) {
-		return nil, fmt.Errorf("face %d of a font holding %d", index, len(loaders))
-	}
-	info, err := describe(loaders[index], "", index)
+	info, err := faceAt(raw, index)
 	if err != nil {
 		return nil, err
 	}

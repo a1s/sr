@@ -810,17 +810,19 @@ whichever engine wrote it.
 
 ## Joining printouts
 
-> **Not in this engine's library yet.** This section describes the
-> library of [s-reports](https://github.com/a1s/sr.py), the Python
-> implementation, which joins printouts with `sr.printout.join.join`.
-> The `printout` package here has no equivalent yet.
-
 A document printed from several templates is several printouts
 joined into one. Each printout is built on its own,
-and a library call, `sr.printout.join.join`, takes them in order
-and returns one printout. The joined printout is a printout like any other:
+and a library call, `Join` of the `printout` package,
+takes them in order and returns one printout:
+
+```go
+joined, err := printout.Join(letter, invoice, terms)
+```
+
+The joined printout is a printout like any other:
 it satisfies the [invariants](#invariants) where every part does,
-and a renderer draws it as one document.
+and a renderer draws it as one document. The parts are not changed,
+and each may be one just built or one read back from a file.
 
 **The pages follow one another**, in the order the printouts are given,
 and are numbered anew from 1, whatever number a part gave them.
@@ -842,7 +844,9 @@ that the joined printout does not hold for something else.
 The rest are renamed, and so is every field that names them.
 
 - A **font** that two printouts write the same, every field equal,
-  is one entry. A font that has the name of another and differs from it
+  is one entry. Two [relative paths](#paths) are equal where they lead
+  to one file, since the printouts may be read from different directories.
+  A font that has the name of another and differs from it
   is renamed. Two fonts of different names stay two entries,
   however alike they resolve, as they do in one printout,
   unless renaming one of them gives it the other's name, as below.

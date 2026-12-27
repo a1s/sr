@@ -3,6 +3,7 @@ package tmpl
 import (
 	"strings"
 
+	"github.com/a1s/sr/internal/expr"
 	"github.com/a1s/sr/internal/kdl"
 )
 
@@ -36,6 +37,9 @@ type LoadOptions struct {
 	// is already a statement that the name is deliberate, which is
 	// the only question strictness asks.
 	StrictNames bool
+	// Runtime holds the application modules that every expression
+	// of the build may read, and is nil where the load has none.
+	Runtime *expr.Runtime
 }
 
 // reserved reports whether a name says for itself that it is deliberate.

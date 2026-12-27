@@ -7,19 +7,15 @@ package data
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math/big"
 	"reflect"
-	"sort"
-	"strconv"
 	"strings"
-	gotime "time"
 
 	"github.com/a1s/sr/internal/expr"
 	"github.com/a1s/sr/internal/tmpl"
-	"github.com/shopspring/decimal"
-	startime "go.starlark.net/lib/time"
 	"go.starlark.net/starlark"
 )
 
@@ -103,8 +99,12 @@ func Record(row map[string]any, decl *tmpl.Records, index int) (*expr.Record, er
 		if declared[name] {
 			continue
 		}
+		value, err := target{kind: untyped}.convert(raw)
+		if err != nil {
+			return nil, fmt.Errorf("record %d: member %q: %w", index, name, err)
+		}
 		keys = append(keys, name)
-		values[name] = generic(raw)
+		values[name] = value
 	}
 	rec := expr.NewRecord(keys, values)
 	rec.Freeze()
@@ -112,7 +112,7 @@ func Record(row map[string]any, decl *tmpl.Records, index int) (*expr.Record, er
 }
 
 func coerce(raw any, present bool, member *tmpl.RecordMember) (starlark.Value, error) {
-	if !present || raw == nil {
+	if !present || isNil(raw) {
 		if member.Nullable {
 			return starlark.None, nil
 		}
@@ -131,250 +131,158 @@ func coerce(raw any, present bool, member *tmpl.RecordMember) (starlark.Value, e
 // takes records as maps or structs: a decimal.Decimal and a time.Time arrive
 // as themselves rather than as text.
 func Convert(raw any, kind tmpl.ValueType, format string) (starlark.Value, error) {
-	switch typed := raw.(type) {
-	case decimal.Decimal:
-		if kind == tmpl.TypeDecimal {
-			return expr.NewDecimal(typed), nil
-		}
-		raw = typed.String()
-	case expr.Decimal:
-		if kind == tmpl.TypeDecimal {
-			return typed, nil
-		}
-		raw = typed.String()
-	case gotime.Time:
-		if kind == tmpl.TypeDate {
-			return expr.NewTime(gotime.Date(typed.Year(),
-				typed.Month(), typed.Day(), 0, 0, 0, 0, typed.Location())), nil
-		}
-		if kind == tmpl.TypeDatetime {
-			return expr.NewTime(typed), nil
-		}
-		raw = typed.Format(gotime.RFC3339)
-	case expr.Time, startime.Time:
-		when, _ := expr.AsTime(typed.(starlark.Value))
-		return Convert(when, kind, format)
+	return target{kind: kind, format: format}.convert(raw)
+}
+
+// ErrNilParam refuses nil as the value of a parameter.
+//
+// A record member may be nullable. A parameter may not, and a caller
+// that wants the default leaves the name out.
+var ErrNilParam = errors.New("a parameter is never nil")
+
+// ParamValue reads a parameter value that a Go program supplied.
+//
+// A string is text, and ParamText parses it. Any other value is read
+// as the value of a declared record member is: a time in a date parameter
+// is the start of its day in its own location, and a number is written
+// as text, which format reads in a date or a datetime.
+//
+// A Starlark value of the declared type is used as it is.
+func ParamValue(
+	raw any,
+	kind tmpl.ValueType,
+	format string,
+) (starlark.Value, error) {
+	if isNil(raw) {
+		return nil, ErrNilParam
 	}
-
-	switch kind {
-	case tmpl.TypeString:
-		switch typed := raw.(type) {
-		case string:
-			return starlark.String(typed), nil
-		case json.Number:
-			return starlark.String(typed.String()), nil
-		case bool:
-			return starlark.String(strconv.FormatBool(typed)), nil
+	if value, ok := raw.(starlark.Value); ok {
+		value = expr.OwnTimes(value)
+		// A time has the type of a date, but may be later in the day.
+		if kind != tmpl.TypeDate && MatchesType(value, kind) {
+			return value, nil
 		}
-		return nil, fmt.Errorf("want text, got %T", raw)
-
-	case tmpl.TypeInt, tmpl.TypeDecimal, tmpl.TypeFloat:
-		text, err := numericText(raw)
+		plain, err := ToGo(value)
 		if err != nil {
 			return nil, err
 		}
-		return kind.ParseScalar(text, format)
-
-	case tmpl.TypeBool:
-		switch typed := raw.(type) {
-		case bool:
-			return starlark.Bool(typed), nil
-		case string:
-			return kind.ParseScalar(typed, format)
-		case json.Number:
-			return starlark.Bool(typed.String() != "0"), nil
-		}
-		return nil, fmt.Errorf("want a boolean, got %T", raw)
-
-	case tmpl.TypeDate, tmpl.TypeDatetime:
-		text, ok := raw.(string)
-		if !ok {
-			return nil, fmt.Errorf("want a timestamp as text, got %T", raw)
-		}
-		return kind.ParseScalar(text, format)
-
-	case tmpl.TypeObject:
-		obj, ok := raw.(map[string]any)
-		if !ok {
-			return nil, fmt.Errorf("want an object, got %T", raw)
-		}
-		return objectValue(obj), nil
-
-	case tmpl.TypeList:
-		list, ok := raw.([]any)
-		if !ok {
-			return nil, fmt.Errorf("want an array, got %T", raw)
-		}
-		items := make([]starlark.Value, len(list))
-		for index, item := range list {
-			items[index] = generic(item)
-		}
-		values := starlark.NewList(items)
-		values.Freeze()
-		return values, nil
+		raw = plain
 	}
-	return nil, fmt.Errorf("unknown type")
+	want := target{kind: kind, format: format, strict: true, parameter: true}
+	return want.convert(raw)
 }
 
-func numericText(raw any) (string, error) {
-	switch typed := raw.(type) {
-	case json.Number:
-		return typed.String(), nil
-	case string:
-		return strings.TrimSpace(typed), nil
-	case float64:
-		return strconv.FormatFloat(typed, 'f', -1, 64), nil
-	case int:
-		return strconv.Itoa(typed), nil
-	case int64:
-		return strconv.FormatInt(typed, 10), nil
-	case bool:
-		if typed {
-			return "1", nil
-		}
-		return "0", nil
-	}
-	return "", fmt.Errorf("want a number, got %T", raw)
+// FromGo returns a Go value as an expression holds it.
+//
+// It is for what a program gives an application module: a constant,
+// or the result of a function. The conversion is that of a record's
+// value, but a value with no counterpart is an error and not None.
+// A duration and bytes, which no record member declares, are kept.
+// A Starlark value comes back as it is.
+func FromGo(raw any) (starlark.Value, error) {
+	return target{kind: untyped, strict: true}.convert(raw)
 }
 
-func objectValue(obj map[string]any) *expr.Record {
-	keys := make([]string, 0, len(obj))
-	values := make(map[string]starlark.Value, len(obj))
-	for key, value := range obj {
-		keys = append(keys, key)
-		values[key] = generic(value)
+// deepest is how deep lists and records may nest, in either direction.
+//
+// It is more than the data of a report need, and it ends
+// the walk of a value that leads back to itself. Without an end,
+// such a walk would end the program: Go cannot recover
+// from a stack that is full.
+const deepest = 100
+
+// errDeep refuses a value that nests deeper than that.
+var errDeep = fmt.Errorf("nested more than %d deep", deepest)
+
+// checkDepth refuses a list or a record that is too many deep,
+// counting itself.
+func checkDepth(depth int) error {
+	if depth > deepest {
+		return errDeep
 	}
-	// Sorted, because a Go map has no order
-	// and the printout must not depend on one.
-	sort.Strings(keys)
-	rec := expr.NewRecord(keys, values)
-	rec.Freeze()
-	return rec
+	return nil
 }
 
-// Generic converts a Go or JSON value with no declared type.
-func Generic(raw any) starlark.Value { return generic(raw) }
-
-// generic converts a JSON value with no declared type, which is what
-// an undeclared field and the contents of an object or a list get.
-func generic(raw any) starlark.Value {
-	switch typed := raw.(type) {
-	case nil:
-		return starlark.None
-	case bool:
-		return starlark.Bool(typed)
-	case string:
-		return starlark.String(typed)
-	case json.Number:
-		if whole, ok := new(big.Int).SetString(typed.String(), 10); ok {
-			return starlark.MakeBigInt(whole)
-		}
-		num, err := typed.Float64()
-		if err != nil {
-			return starlark.String(typed.String())
-		}
-		return starlark.Float(num)
-	case float64:
-		return starlark.Float(typed)
-	case int:
-		return starlark.MakeInt(typed)
-	case int64:
-		return starlark.MakeInt64(typed)
-	case decimal.Decimal:
-		return expr.NewDecimal(typed)
-	case expr.Decimal:
-		return typed
-	case gotime.Time:
-		return expr.NewTime(typed)
-	case map[string]any:
-		return objectValue(typed)
-	case []any:
-		items := make([]starlark.Value, len(typed))
-		for index, item := range typed {
-			items[index] = generic(item)
-		}
-		list := starlark.NewList(items)
-		list.Freeze()
-		return list
-	case starlark.Value:
-		return expr.OwnTimes(typed)
+// within names the place of an error.
+//
+// A value nested too deep has a hundred places,
+// and none is the mistake, so its error keeps the words it has.
+func within(place string, err error) error {
+	if errors.Is(err, errDeep) {
+		return err
 	}
-	return goReflect(raw)
+	return fmt.Errorf("%s: %w", place, err)
 }
 
-// goReflect converts a Go value the library API supplied:
-// a struct, a slice, or a map whose element type is not `any`.
-func goReflect(raw any) starlark.Value {
-	rv := reflect.ValueOf(raw)
-	switch rv.Kind() {
-	case reflect.Pointer:
-		if rv.IsNil() {
-			return starlark.None
+// pointed follows pointers to the value they lead to.
+//
+// A nil pointer is nil. A pointer that is a value itself,
+// such as a *big.Int or a *starlark.List, is not followed.
+func pointed(raw any) (any, error) {
+	for hops := 0; ; hops++ {
+		if err := checkDepth(hops); err != nil {
+			return nil, err
 		}
-		return generic(rv.Elem().Interface())
-	case reflect.Struct:
-		return objectValue(StructFields(raw))
-	case reflect.Slice, reflect.Array:
-		items := make([]starlark.Value, rv.Len())
-		for index := range items {
-			items[index] = generic(rv.Index(index).Interface())
+		pointer := reflect.ValueOf(raw)
+		if pointer.Kind() != reflect.Pointer {
+			return raw, nil
 		}
-		list := starlark.NewList(items)
-		list.Freeze()
-		return list
-	case reflect.Map:
-		obj := map[string]any{}
-		for _, key := range rv.MapKeys() {
-			obj[fmt.Sprint(key.Interface())] = rv.MapIndex(key).Interface()
+		if pointer.IsNil() {
+			return nil, nil
 		}
-		return objectValue(obj)
-	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
-		return starlark.MakeInt64(rv.Int())
-	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
-		return starlark.MakeUint64(rv.Uint())
-	case reflect.Float32, reflect.Float64:
-		return starlark.Float(rv.Float())
-	case reflect.Bool:
-		return starlark.Bool(rv.Bool())
-	case reflect.String:
-		return starlark.String(rv.String())
+		switch raw.(type) {
+		case *big.Int, starlark.Value:
+			return raw, nil
+		}
+		raw = pointer.Elem().Interface()
 	}
-	return starlark.None
+}
+
+// isNil reports whether a value is nil, or a pointer that leads to nil.
+//
+// A struct has a nil pointer in a field that has no value.
+func isNil(raw any) bool {
+	held, err := pointed(raw)
+	return held == nil && err == nil
 }
 
 // StructFields maps a struct's exported fields to member names,
 // by an `sr` tag where one is given and by field name otherwise.
 func StructFields(value any) map[string]any {
 	out := map[string]any{}
-	rv := reflect.ValueOf(value)
-	for rv.Kind() == reflect.Pointer {
-		if rv.IsNil() {
-			return out
-		}
-		rv = rv.Elem()
+	held, err := pointed(value)
+	if err != nil {
+		return out
 	}
+	rv := reflect.ValueOf(held)
 	if rv.Kind() != reflect.Struct {
 		return out
 	}
 	rt := rv.Type()
 	for index := 0; index < rt.NumField(); index++ {
-		field := rt.Field(index)
-		if !field.IsExported() {
-			continue
+		if name, ok := FieldName(rt.Field(index)); ok {
+			out[name] = rv.Field(index).Interface()
 		}
-		name := field.Name
-		if tag, ok := field.Tag.Lookup("sr"); ok {
-			tag = strings.Split(tag, ",")[0]
-			if tag == "-" {
-				continue
-			}
-			if tag != "" {
-				name = tag
-			}
-		}
-		out[name] = rv.Field(index).Interface()
 	}
 	return out
+}
+
+// FieldName is the member name a struct's field has in a record.
+//
+// It reports false for a field that no record has: one that is
+// not exported, or one whose tag is `sr:"-"`.
+func FieldName(field reflect.StructField) (string, bool) {
+	if !field.IsExported() {
+		return "", false
+	}
+	tag := strings.Split(field.Tag.Get("sr"), ",")[0]
+	switch tag {
+	case "-":
+		return "", false
+	case "":
+		return field.Name, true
+	}
+	return tag, true
 }
 
 // Rows normalises the library API's input — a slice of maps,
@@ -415,55 +323,14 @@ func Rows(records any) ([]map[string]any, error) {
 // a `default` to when the template loads, so a default that loads
 // is one the build accepts.
 func ParamText(text string, kind tmpl.ValueType, format string) (starlark.Value, error) {
-	switch kind {
-	case tmpl.TypeObject:
-		obj, err := tmpl.DecodeObject(text)
-		if err != nil {
-			return nil, err
-		}
-		return objectValue(obj), nil
-	case tmpl.TypeList:
-		list, err := tmpl.DecodeList(text)
-		if err != nil {
-			return nil, err
-		}
-		return Convert(list, tmpl.TypeList, "")
-	}
-	// strconv.ParseFloat takes inf and nan in any case, with a sign,
-	// so a float needs no reading of its own here.
-	return kind.ParseScalar(text, format)
+	want := target{kind: kind, format: format, strict: true, parameter: true}
+	return want.convert(text)
 }
 
 // MatchesType reports whether a value already has the declared type,
 // which is what a defaultexpr result and a subreport arg must satisfy.
 func MatchesType(value starlark.Value, kind tmpl.ValueType) bool {
-	switch kind {
-	case tmpl.TypeString:
-		_, ok := value.(starlark.String)
-		return ok
-	case tmpl.TypeInt:
-		_, ok := value.(starlark.Int)
-		return ok
-	case tmpl.TypeDecimal:
-		_, ok := value.(expr.Decimal)
-		return ok
-	case tmpl.TypeFloat:
-		_, ok := value.(starlark.Float)
-		return ok
-	case tmpl.TypeBool:
-		_, ok := value.(starlark.Bool)
-		return ok
-	case tmpl.TypeDate, tmpl.TypeDatetime:
-		_, ok := value.(expr.Time)
-		return ok
-	case tmpl.TypeObject:
-		_, ok := value.(*expr.Record)
-		return ok
-	case tmpl.TypeList:
-		_, ok := value.(*starlark.List)
-		return ok
-	}
-	return false
+	return reflect.TypeOf(value) == declaredTypes[kind].holds
 }
 
 // Sequence converts an expression's result into rows.
@@ -488,7 +355,19 @@ func Sequence(value starlark.Value) ([]map[string]any, error) {
 	var rows []map[string]any
 	var item starlark.Value
 	for index := 0; iter.Next(&item); index++ {
-		row, ok := FromStarlark(item).(map[string]any)
+		if dict, ok := item.(*starlark.Dict); ok {
+			for _, key := range dict.Keys() {
+				if _, ok := key.(starlark.String); !ok {
+					return nil, fmt.Errorf("element %d has a key that is %s, "+
+						"and a record's names are strings", index, key.Type())
+				}
+			}
+		}
+		plain, err := reading{rows: fromData}.usual(item)
+		if err != nil {
+			return nil, fmt.Errorf("element %d: %w", index, err)
+		}
+		row, ok := plain.(map[string]any)
 		if !ok {
 			return nil, fmt.Errorf("element %d is %s, and a record is an object",
 				index, item.Type())
@@ -496,57 +375,4 @@ func Sequence(value starlark.Value) ([]map[string]any, error) {
 		rows = append(rows, row)
 	}
 	return rows, nil
-}
-
-// FromStarlark converts a value an expression produced
-// back to the plain Go shape Record reads.
-//
-// Anything without a plain equivalent -- a decimal, a time -- is
-// passed through as itself, because Convert already accepts those.
-func FromStarlark(value starlark.Value) any {
-	switch typed := value.(type) {
-	case nil, starlark.NoneType:
-		return nil
-	case starlark.String:
-		return string(typed)
-	case starlark.Bool:
-		return bool(typed)
-	case starlark.Int:
-		return json.Number(typed.String())
-	case starlark.Float:
-		return float64(typed)
-	case *expr.Record:
-		out := make(map[string]any, len(typed.Keys()))
-		for _, key := range typed.Keys() {
-			member, err := typed.Attr(key)
-			if err != nil || member == nil {
-				continue
-			}
-			out[key] = FromStarlark(member)
-		}
-		return out
-	case *starlark.Dict:
-		out := make(map[string]any, typed.Len())
-		for _, item := range typed.Items() {
-			key, ok := starlark.AsString(item[0])
-			if !ok {
-				key = item[0].String()
-			}
-			out[key] = FromStarlark(item[1])
-		}
-		return out
-	case *starlark.List:
-		out := make([]any, typed.Len())
-		for index := range out {
-			out[index] = FromStarlark(typed.Index(index))
-		}
-		return out
-	case starlark.Tuple:
-		out := make([]any, len(typed))
-		for index, item := range typed {
-			out[index] = FromStarlark(item)
-		}
-		return out
-	}
-	return value
 }

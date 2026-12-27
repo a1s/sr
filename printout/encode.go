@@ -206,13 +206,19 @@ func ReadNDJSON(reader io.Reader, dir string) (*Printout, error) {
 		}
 		first = false
 	}
-	for index := range out.Header.Fonts {
-		entry := &out.Header.Fonts[index]
+	out.placeFonts(dir)
+	return &out, nil
+}
+
+// placeFonts notes where each font file named by a relative path is,
+// in a printout that was read from a directory.
+func (doc *Printout) placeFonts(dir string) {
+	for index := range doc.Header.Fonts {
+		entry := &doc.Header.Fonts[index]
 		if entry.ResolvedFile != "" && !filepath.IsAbs(entry.ResolvedFile) {
 			entry.absFile = filepath.Join(dir, filepath.FromSlash(entry.ResolvedFile))
 		}
 	}
-	return &out, nil
 }
 
 // ReadFile reads a printout, choosing the encoding from the extension.
@@ -277,6 +283,7 @@ func ReadCBOR(reader io.Reader, dir string) (*Printout, error) {
 		}
 		first = false
 	}
+	out.placeFonts(dir)
 	return &out, nil
 }
 

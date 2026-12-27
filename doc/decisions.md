@@ -30,6 +30,8 @@ can state what is true without also arguing for it.
 - [Balancing columns after the fact](#balancing-columns-after-the-fact)
 - [An inline subreport may open a columns block](#an-inline-subreport-may-open-a-columns-block)
 - [Barcode colour, and the margin that was missing](#barcode-colour-and-the-margin-that-was-missing)
+- [Lambda, held to the dialect's parameters](#lambda-held-to-the-dialects-parameters)
+- [What a Go program gives the engine](#what-a-go-program-gives-the-engine)
 
 ## Relationship to PythonReports
 
@@ -2560,3 +2562,63 @@ with `box.append(1)` in a stretched field reads 2, then 4.
 doc/expressions.md#methods says a variable cannot be mutated, and for
 `first` and `last` neither engine holds to it. Freezing here alone would
 trade one divergence for another, so it waits for both engines.
+
+## What a Go program gives the engine
+
+s-reports wrote down its library's features first, in Python's terms.
+The rules a template can see are the same here. Where a rule is about
+the program, Go had a choice of its own.
+
+### A function of a module is a plain Go function
+
+It is called by reflection, as `text/template` calls the functions
+of its map, and its arguments are converted to the types it declares.
+The alternative was to take only a `*starlark.Builtin`, which would put
+the unpacking of arguments, and the engine's own decimal and time types,
+into every program that has a function to give. The declared types also
+say what a template passed wrongly, which `any` could not.
+
+A builtin is accepted as well, because two things need one.
+Go drops the names of parameters, so a plain function cannot take
+an argument by name, and it has no thread to call a lambda with.
+
+### A string given to a parameter is text
+
+`WithParam` parses a string by the parameter's type and `format`,
+as `--param` does. Before, a string for a `date` was an error that sent
+the caller to `WithTextParam`. A program passes on text it was given
+more often than it passes a string by mistake, and text that does not parse
+is still an error. s-reports reads a `str` in the same way.
+
+### Each conversion is a row of a table
+
+A Go value becomes a value of an expression by one table, and goes back
+by another. A row has the type it reads, the type it gives,
+and the procedure between them. Before, each of several functions had
+a list of types of its own. A type that one of them did not list fell
+through to a wider case: an undeclared duration became an integer.
+Some of the walks had a limit on the depth of a value and the others
+had none, so a record that led back to itself ended the program.
+
+A row is a generic function that is given its procedure,
+so the compiler checks the two against each other.
+What a table cannot list is the types that a program defines.
+A step before the table reduces each of those to the type under it,
+and a step after it fits the result to the type that the program declared.
+
+A parameter and the data of a subreport differ from the rest
+in a few pairs. Each has a short table of those, whose rows stand
+in place of the common ones, rather than conditions inside the procedures.
+
+### The host's fonts are listed once, and a face is opened once
+
+Reading every font file of a stock Windows takes about two seconds,
+and each build that named a typeface did it. Checking that no file
+has changed takes about twenty milliseconds. So the table is kept,
+and the check is what each build pays.
+
+An opened face is kept by its bytes, and not by the times of its file.
+A build reads the file in any case, for less than it costs to open
+the face, and equal bytes cannot be out of date. The bytes are compared
+rather than hashed. Comparing them is several times faster than SHA-256,
+and the bytes are in memory with the face already.
