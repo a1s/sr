@@ -369,13 +369,13 @@ func TestOnlyThreeModesRetainValues(test *testing.T) {
 //
 // Decimal.Binary answers an operand it does not handle with (nil, nil),
 // the Starlark hook protocol for "not mine". Storing that as the new total
-// threw the running sum away: rows 1.00, None, 2.00 totalled 2.00
+// threw the running sum away: rows 1.00, "x", 2.00 totalled 2.00
 // and averaged 0.666667, with no error anywhere.
 func TestDecimalSumRefusesAnUnaddableValue(test *testing.T) {
 	acc := New(tmpl.CalcSum)
 	fold(test, acc, dec(test, "1.00"))
-	if err := acc.Fold(starlark.None); err == nil {
-		test.Fatal("want an error summing None into a decimal total")
+	if err := acc.Fold(starlark.String("x")); err == nil {
+		test.Fatal("want an error summing a string into a decimal total")
 	}
 	if got := acc.Value().String(); got != "1.00" {
 		test.Errorf("total = %s, want the running sum 1.00 to survive the refusal", got)
@@ -384,7 +384,82 @@ func TestDecimalSumRefusesAnUnaddableValue(test *testing.T) {
 	// The same input against an int total, for the comparison the fix restores.
 	ints := New(tmpl.CalcSum)
 	fold(test, ints, starlark.MakeInt(1))
-	if err := ints.Fold(starlark.None); err == nil {
-		test.Fatal("an int total must refuse None too")
+	if err := ints.Fold(starlark.String("x")); err == nil {
+		test.Fatal("an int total must refuse a string too")
+	}
+}
+
+// The modes that combine values skip a None, and it counts toward nothing.
+// The modes that collect them keep it: doc/expressions.md#calc.
+func TestANoneFoldsIntoNothing(test *testing.T) {
+	list := func(items ...starlark.Value) starlark.Value {
+		return starlark.NewList(items)
+	}
+	one, two := starlark.MakeInt(1), starlark.MakeInt(2)
+	rows := []starlark.Value{
+		starlark.None, one, starlark.None, starlark.None, two,
+	}
+	for _, testCase := range []struct {
+		calc  tmpl.CalcMode
+		rows  []starlark.Value
+		want  string
+		empty string
+	}{
+		{tmpl.CalcSum, rows, "3", "None"},
+		{tmpl.CalcAvg, rows, "1.5", "None"},
+		{tmpl.CalcMin, rows, "1", "None"},
+		{tmpl.CalcMax, rows, "2", "None"},
+		{tmpl.CalcVar, rows, "0.5", "None"},
+		{tmpl.CalcStd, rows, "0.7071067811865476", "None"},
+		{
+			tmpl.CalcChain,
+			[]starlark.Value{list(one), starlark.None, list(two)},
+			"[1, 2]", "[]",
+		},
+		{tmpl.CalcCount, rows, "5", "3"},
+		{tmpl.CalcFirst, rows, "None", "None"},
+		{tmpl.CalcLast, append(rows, starlark.None), "None", "None"},
+		{
+			tmpl.CalcList, rows,
+			"[None, 1, None, None, 2]", "[None, None, None]",
+		},
+		{tmpl.CalcSet, rows, "set([None, 1, 2])", "set([None])"},
+	} {
+		acc := New(testCase.calc)
+		for _, value := range testCase.rows {
+			if err := acc.Check(value); err != nil {
+				test.Errorf("%s: Check: %v", testCase.calc, err)
+			}
+		}
+		fold(test, acc, testCase.rows...)
+		if got := acc.Value().String(); got != testCase.want {
+			test.Errorf("%s = %s, want %s", testCase.calc, got, testCase.want)
+		}
+		// A column of nothing but nulls, of one and of more than one.
+		acc = New(testCase.calc)
+		fold(test, acc, starlark.None, starlark.None, starlark.None)
+		if got := acc.Value().String(); got != testCase.empty {
+			test.Errorf("%s of nulls = %s, want %s",
+				testCase.calc, got, testCase.empty)
+		}
+	}
+}
+
+// A decimal and an equal int are one member, and one least value.
+func TestADecimalFoldsWithInts(test *testing.T) {
+	values := []starlark.Value{
+		dec(test, "2.0"), starlark.MakeInt(2), starlark.MakeInt(1),
+		dec(test, "1.5"),
+	}
+	for calc, want := range map[tmpl.CalcMode]string{
+		tmpl.CalcSet: "set([2.0, 1, 1.5])",
+		tmpl.CalcMin: "1",
+		tmpl.CalcMax: "2.0",
+	} {
+		acc := New(calc)
+		fold(test, acc, values...)
+		if got := acc.Value().String(); got != want {
+			test.Errorf("%s = %s, want %s", calc, got, want)
+		}
 	}
 }

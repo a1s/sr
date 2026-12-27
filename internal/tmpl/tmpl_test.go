@@ -439,9 +439,29 @@ func TestColors(test *testing.T) {
 				testCase.in, got.Hex(), testCase.want)
 		}
 	}
-	for _, bad := range []string{"", "#FFF", "nosuchcolour", "1,2", "300,0,0"} {
+	for _, bad := range []string{"", "#FFF", "nosuchcolour", "1,2",
+		"300,0,0", "0x1p-1,0,0.5", "nan,0,0.5", "inf,0,0.5",
+	} {
 		if _, err := ParseColor(bad); err == nil {
 			test.Errorf("ParseColor(%q): want an error", bad)
+		}
+	}
+}
+
+// A dimension is a finite number, in a string and as a KDL number.
+func TestADimensionMustBeFinite(test *testing.T) {
+	for written, want := range map[string]string{
+		"#inf":      `bad dimension #inf: not finite`,
+		"#-inf":     `bad dimension #-inf: not finite`,
+		"#nan":      `bad dimension #nan: not finite`,
+		"1e308":     `bad dimension 1e+308: not finite`,
+		`"1e400mm"`: `bad dimension "1e400mm": not finite`,
+		`"inf"`:     `bad dimension "inf"`,
+		`"0x1p4"`:   `bad dimension "0x1p4"`,
+	} {
+		got := mustFail(test, wrap("detail height="+written+` { field text="x" }`))
+		if !strings.Contains(got, want) {
+			test.Errorf("height=%s: want %q, got:\n%s", written, want, got)
 		}
 	}
 }

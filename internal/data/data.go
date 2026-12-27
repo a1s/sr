@@ -26,12 +26,23 @@ import (
 // and keep-together lookahead all need the full sequence.
 // NDJSON exists so that a large dataset is not one giant JSON value,
 // not to enable streaming.
+//
+// Byte order marks at the start are skipped, and so are those at the start
+// of each NDJSON line: Windows PowerShell 5.1 writes one or two, and files
+// that each open with one can be joined. See doc/template.md#data-input.
 func ReadJSON(reader io.Reader) ([]map[string]any, error) {
 	raw, err := io.ReadAll(reader)
 	if err != nil {
 		return nil, err
 	}
-	text := strings.TrimSpace(string(raw))
+	text := strings.TrimLeft(string(raw), byteOrderMark)
+	if strings.HasPrefix(text, "\xff\xfe") || strings.HasPrefix(text, "\xfe\xff") {
+		return nil, errors.New("not JSON: it is UTF-16; write it as UTF-8")
+	}
+	// White space that JSON does not have, such as a form feed,
+	// is no error around the records either.
+	records := strings.TrimSpace(withoutLineMarks(text))
+	text = strings.TrimSpace(text)
 	if text == "" {
 		return nil, nil
 	}
@@ -45,7 +56,7 @@ func ReadJSON(reader io.Reader) ([]map[string]any, error) {
 		return rows, nil
 	}
 	var rows []map[string]any
-	dec := json.NewDecoder(strings.NewReader(text))
+	dec := json.NewDecoder(strings.NewReader(records))
 	dec.UseNumber()
 	for line := 1; ; line++ {
 		var row map[string]any
@@ -57,6 +68,20 @@ func ReadJSON(reader io.Reader) ([]map[string]any, error) {
 		rows = append(rows, row)
 	}
 	return rows, nil
+}
+
+// byteOrderMark is U+FEFF, which some programs put before UTF-8 text.
+const byteOrderMark = "\ufeff"
+
+// withoutLineMarks removes the byte order marks at the start of each line.
+//
+// A string in JSON has no line break in it, so none of these marks
+// is in a string.
+func withoutLineMarks(text string) string {
+	for strings.Contains(text, "\n"+byteOrderMark) {
+		text = strings.ReplaceAll(text, "\n"+byteOrderMark, "\n")
+	}
+	return text
 }
 
 // Records converts loaded rows into the frozen records expressions see.

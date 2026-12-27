@@ -92,9 +92,25 @@ func (acc *Accumulator) Reset() {
 	*acc = Accumulator{calc: calc}
 }
 
+// skipsNull reports whether a mode folds None into nothing.
+//
+// The modes that combine values do, and those that collect them keep it.
+// See doc/expressions.md#calc.
+func skipsNull(calc tmpl.CalcMode) bool {
+	switch calc {
+	case tmpl.CalcSum, tmpl.CalcAvg, tmpl.CalcMin, tmpl.CalcMax,
+		tmpl.CalcStd, tmpl.CalcVar, tmpl.CalcChain:
+		return true
+	}
+	return false
+}
+
 // Fold folds one value in.
+//
+// A None that the mode skips counts toward nothing,
+// the divisor of an average included.
 func (acc *Accumulator) Fold(value starlark.Value) error {
-	if value == nil {
+	if value == nil || value == starlark.None && skipsNull(acc.calc) {
 		return nil
 	}
 	acc.count++
@@ -108,7 +124,7 @@ func (acc *Accumulator) Fold(value starlark.Value) error {
 		acc.keep(value)
 	case tmpl.CalcSet:
 		for _, seen := range acc.values() {
-			if eq, err := starlark.Equal(seen, value); err == nil && eq {
+			if eq, err := expr.Equal(seen, value); err == nil && eq {
 				return nil
 			}
 		}
@@ -241,7 +257,7 @@ func (acc *Accumulator) Value() starlark.Value {
 // Check reports a value the mode cannot fold, so that the error
 // names the variable rather than surfacing later as a wrong answer.
 func (acc *Accumulator) Check(value starlark.Value) error {
-	if acc.calc != tmpl.CalcChain {
+	if acc.calc != tmpl.CalcChain || value == starlark.None {
 		return nil
 	}
 	if _, ok := value.(starlark.Iterable); !ok {
@@ -328,7 +344,7 @@ func lessThan(value, operand starlark.Value) (bool, error) {
 	if value == nil || operand == nil {
 		return false, nil
 	}
-	return starlark.Compare(syntax.LT, value, operand)
+	return expr.Compare(syntax.LT, value, operand)
 }
 
 func asFloat(value starlark.Value) (float64, error) {

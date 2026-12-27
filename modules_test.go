@@ -11,6 +11,7 @@ import (
 
 	"github.com/shopspring/decimal"
 	"go.starlark.net/starlark"
+	"go.starlark.net/syntax"
 )
 
 // moduleHead is a report whose members and bands the tests give.
@@ -498,5 +499,58 @@ func TestABuiltinConvertsWithGoValueAndStarlarkValue(test *testing.T) {
 		}))
 	if strings.Join(got, "/") != "3.30" {
 		test.Errorf("printed %q", got)
+	}
+}
+
+// ending is a value of a program that has an operator.
+type ending string
+
+func (tag ending) String() string       { return string(tag) }
+func (tag ending) Type() string         { return "ending" }
+func (tag ending) Freeze()              {}
+func (tag ending) Truth() starlark.Bool { return tag != "" }
+func (tag ending) Hash() (uint32, error) {
+	return starlark.String(tag).Hash()
+}
+
+// Binary puts a string or the first item of a tuple before the ending.
+func (tag ending) Binary(
+	op syntax.Token, other starlark.Value, side starlark.Side,
+) (starlark.Value, error) {
+	if op != syntax.PIPE || side != starlark.Right {
+		return nil, nil
+	}
+	switch typed := other.(type) {
+	case starlark.String:
+		return typed + "+" + starlark.String(tag), nil
+	case starlark.Tuple:
+		return typed[0].(starlark.String) + "/" + starlark.String(tag), nil
+	}
+	return nil, nil
+}
+
+// A type of the program has its operators beside a string and a tuple.
+func TestAnOperatorOfAProgramsTypeTakesTheValues(test *testing.T) {
+	named := func(
+		_ *starlark.Thread, fn *starlark.Builtin,
+		args starlark.Tuple, kwargs []starlark.Tuple,
+	) (starlark.Value, error) {
+		var text string
+		err := starlark.UnpackArgs(fn.Name(), args, kwargs, "text", &text)
+		return ending(text), err
+	}
+	app := WithModule("app", map[string]any{
+		"label": starlark.NewBuiltin("label", named),
+	})
+	members := `  records { member "code" type="string" }`
+	rows := []map[string]any{{"code": "x"}}
+	for source, want := range map[string]string{
+		"code | app.label('y')":    "x+y",
+		"(code,) | app.label('y')": "x/y",
+	} {
+		got := printedWith(test, members, moduleDetail(source, ""), rows, app)
+		if strings.Join(got, ",") != want {
+			test.Errorf("%s printed %q, want %q", source, got, want)
+		}
 	}
 }

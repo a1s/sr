@@ -118,18 +118,51 @@ func (runtime *Runtime) Compile(where, source string) (*Program, error) {
 	src.WriteString(source)
 	src.WriteString("\n    )\n")
 
-	thread := &starlark.Thread{Name: "compile"}
-	globals, err := starlark.ExecFileOptions(fileOptions,
-		thread, where, src.String(), predeclared)
+	fn, err := runtime.function(where, src.String())
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", where, err)
 	}
-	fn, ok := globals["_e"].(*starlark.Function)
-	if !ok {
-		return nil, fmt.Errorf("%s: internal error compiling expression", where)
-	}
 	prog.fn = fn
 	return prog, nil
+}
+
+// function compiles the source of the function that holds an expression.
+//
+// The tree is a new one, and not the one that the names were read from:
+// a tree can go through the resolver only once.
+func (runtime *Runtime) function(
+	where, source string,
+) (*starlark.Function, error) {
+	file, err := fileOptions.Parse(where, source, 0)
+	if err != nil {
+		return nil, err
+	}
+	def, ok := file.Stmts[0].(*syntax.DefStmt)
+	if !ok {
+		return nil, errors.New("internal error compiling expression")
+	}
+	result, ok := def.Body[0].(*syntax.ReturnStmt)
+	if !ok {
+		return nil, errors.New("internal error compiling expression")
+	}
+	result.Result = rewrite(result.Result)
+
+	environment := runtime.environment()
+	program, err := starlark.FileProgram(file, environment.Has)
+	if err != nil {
+		return nil, err
+	}
+	thread := &starlark.Thread{Name: "compile"}
+	globals, err := program.Init(thread, environment)
+	if err != nil {
+		return nil, err
+	}
+	globals.Freeze()
+	fn, ok := globals["_e"].(*starlark.Function)
+	if !ok {
+		return nil, errors.New("internal error compiling expression")
+	}
+	return fn, nil
 }
 
 // Call evaluates the program. args must be positionally aligned with Params.

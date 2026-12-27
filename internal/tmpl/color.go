@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+
+	"github.com/a1s/sr/internal/geom"
 )
 
 // Color is an RGB colour. The canonical form,
@@ -91,7 +93,7 @@ func ParseColor(spec string) (Color, error) {
 				out[index] = uint8(num)
 				continue
 			}
-			frac, err := strconv.ParseFloat(part, 64)
+			frac, err := geom.ParseNumber(part)
 			if err != nil || frac < 0 || frac > 1 {
 				return Color{}, fmt.Errorf(
 					"bad colour %q: component %q out of 0-1", spec, part)

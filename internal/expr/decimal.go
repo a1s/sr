@@ -56,9 +56,16 @@ func (dec Decimal) Freeze() {}
 // Truth reports whether the value is non-zero.
 func (dec Decimal) Truth() starlark.Bool { return starlark.Bool(!dec.Val.IsZero()) }
 
-// Hash returns a hash of the value.
+// Hash returns a hash of the value, whatever its scale.
+//
+// Equal numbers have equal hashes: 1.0 and 1.00, and the int 1.
 func (dec Decimal) Hash() (uint32, error) {
-	return starlark.String(dec.String()).Hash()
+	if dec.Val.IsInteger() {
+		return starlark.MakeBigInt(dec.BigInt()).Hash()
+	}
+	digits, point := significantDigits(dec.Val)
+	return starlark.String(fmt.Sprintf("%d %s %d",
+		dec.Val.Sign(), digits, point)).Hash()
 }
 
 // decimalOperand converts y to a decimal for arithmetic.
@@ -121,7 +128,9 @@ func (dec Decimal) Binary(
 	return nil, nil
 }
 
-// Cmp orders decimals against decimals and ints.
+// CompareSameType orders a decimal against a decimal or an int.
+//
+// The interpreter calls it only for two decimals. See Compare.
 func (dec Decimal) CompareSameType(
 	op syntax.Token,
 	operand starlark.Value,

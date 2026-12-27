@@ -29,6 +29,85 @@ func TestReadJSONAcceptsBothForms(test *testing.T) {
 	}
 }
 
+// Windows PowerShell 5.1 writes one byte order mark, or two, and files
+// that each open with one can be joined: doc/template.md#data-input.
+func TestReadJSONSkipsByteOrderMarks(test *testing.T) {
+	const mark = "\ufeff"
+	for name, src := range map[string]string{
+		"one":            mark + "{\"a\":1}\n{\"a\":2}\n",
+		"two":            mark + mark + "{\"a\":1}\n{\"a\":2}\n",
+		"array":          mark + `[{"a":1},{"a":2}]`,
+		"joined":         mark + "{\"a\":1}\n" + mark + "{\"a\":2}\n",
+		"joined, two":    "{\"a\":1}\r\n" + mark + mark + "{\"a\":2}\r\n",
+		"after a line":   "\n" + mark + "{\"a\":1}\n{\"a\":2}\n",
+		"on a line":      "{\"a\":1}\n" + mark + "\n{\"a\":2}\n",
+		"after the last": "{\"a\":1}\n{\"a\":2}\n" + mark,
+	} {
+		rows, err := ReadJSON(strings.NewReader(src))
+		if err != nil {
+			test.Errorf("%s: %v", name, err)
+		} else if len(rows) != 2 || fmt.Sprint(rows[1]["a"]) != "2" {
+			test.Errorf("%s: rows = %v, want two", name, rows)
+		}
+	}
+	for _, empty := range []string{mark, mark + "\n"} {
+		rows, err := ReadJSON(strings.NewReader(empty))
+		if err != nil || rows != nil {
+			test.Errorf("%q: %v, %v, want no rows", empty, rows, err)
+		}
+	}
+
+	// A mark in a string is a character, and any other is not JSON.
+	rows, err := ReadJSON(strings.NewReader(`{"a":"x` + mark + `y"}`))
+	if err != nil || rows[0]["a"] != "x"+mark+"y" {
+		test.Errorf("a mark in a string: %v, %v", rows, err)
+	}
+	for _, src := range []string{
+		"{\"a\":1}" + mark + "\n",
+		"{\"a\":1}\n{\"a\":" + mark + "2}\n",
+		"[" + mark + "{\"a\":1}]",
+	} {
+		if rows, err := ReadJSON(strings.NewReader(src)); err == nil {
+			test.Errorf("%q: %v, want an error", src, rows)
+		}
+	}
+}
+
+// White space that JSON does not have is no error around the data,
+// whether they are an array or one record on each line.
+func TestReadJSONTrimsAllWhiteSpace(test *testing.T) {
+	const mark = "\ufeff"
+	for _, space := range []string{
+		"\f", "\v", "\u0085", "\u00a0", "\u3000", "\r\n\f\n",
+	} {
+		for _, src := range []string{
+			"{\"a\":1}\n" + space,
+			space + "{\"a\":1}\n",
+			"[{\"a\":1}]" + space,
+			mark + space + "{\"a\":1}\n" + mark + space,
+		} {
+			rows, err := ReadJSON(strings.NewReader(src))
+			if err != nil || len(rows) != 1 {
+				test.Errorf("%q: %v, %v, want one record", src, rows, err)
+			}
+		}
+		rows, err := ReadJSON(strings.NewReader(space))
+		if err != nil || rows != nil {
+			test.Errorf("%q: %v, %v, want no records", space, rows, err)
+		}
+	}
+}
+
+func TestReadJSONNamesUTF16(test *testing.T) {
+	const little, big = "\xff\xfe{\x00}\x00", "\xfe\xff\x00{\x00}"
+	for _, src := range []string{little, big, "\ufeff" + little} {
+		_, err := ReadJSON(strings.NewReader(src))
+		if err == nil || !strings.Contains(err.Error(), "it is UTF-16") {
+			test.Errorf("%q: %v, want an error that names UTF-16", src, err)
+		}
+	}
+}
+
 func TestConvertPerDeclaredType(test *testing.T) {
 	cases := []struct {
 		kind   tmpl.ValueType

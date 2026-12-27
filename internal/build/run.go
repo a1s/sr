@@ -435,7 +435,7 @@ func (eng *engine) breaks(index int) ([]starlark.Value, int, error) {
 			breakLevel = level
 			continue
 		}
-		same, err := starlark.Equal(eng.groupKey[level], value)
+		same, err := expr.Equal(eng.groupKey[level], value)
 		if err != nil || !same {
 			breakLevel = level
 		}
@@ -697,7 +697,7 @@ func (eng *engine) lookahead(
 			if err != nil {
 				return 0, err
 			}
-			same, err := starlark.Equal(eng.groupKey[level], key)
+			same, err := expr.Equal(eng.groupKey[level], key)
 			if err != nil || !same {
 				break
 			}

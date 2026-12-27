@@ -40,6 +40,7 @@ func (mod *Module) Attr(name string) (starlark.Value, error) {
 // that the program gave the load. A nil Runtime has no modules.
 type Runtime struct {
 	names   starlark.StringDict
+	bound   starlark.StringDict
 	modules map[string]bool
 }
 
@@ -59,6 +60,7 @@ func NewRuntime(modules []*Module) *Runtime {
 		runtime.names[module.Name] = module
 		runtime.modules[module.Name] = true
 	}
+	runtime.bound = withHidden(runtime.names)
 	return runtime
 }
 
@@ -67,13 +69,25 @@ func (runtime *Runtime) IsModule(name string) bool {
 	return runtime != nil && runtime.modules[name]
 }
 
-// predeclared is the environment a compiled expression is bound to.
+// predeclared is the environment that an expression can name.
 func (runtime *Runtime) predeclared() starlark.StringDict {
 	if runtime == nil {
 		return Predeclared
 	}
 	return runtime.names
 }
+
+// environment is what a compiled expression is bound to:
+// the names it can spell, and those that the compiler adds.
+func (runtime *Runtime) environment() starlark.StringDict {
+	if runtime == nil {
+		return bareEnvironment
+	}
+	return runtime.bound
+}
+
+// bareEnvironment is the environment with no application modules.
+var bareEnvironment = withHidden(Predeclared)
 
 // IsIdentifier reports whether an expression can spell a name.
 //

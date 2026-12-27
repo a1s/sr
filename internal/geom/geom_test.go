@@ -22,6 +22,12 @@ func TestParseDim(test *testing.T) {
 		{"5mm", 14.173},
 		{" 1.5 cm ", 42.52},
 		{"-10", -10},
+		{"+1.5", 1.5},
+		{".5in", 36},
+		{"5.", 5},
+		{"1e2", 100},
+		{"1_000", 1000},
+		{"1_0.2_5mm", 29.055},
 	}
 	for _, testCase := range cases {
 		got, err := ParseDim(testCase.in)
@@ -33,9 +39,36 @@ func TestParseDim(test *testing.T) {
 			test.Errorf("ParseDim(%q) = %v, want %v", testCase.in, got, testCase.want)
 		}
 	}
-	for _, bad := range []string{"", "abc", "10furlongs", "mm"} {
-		if _, err := ParseDim(bad); err == nil {
-			test.Errorf("ParseDim(%q): want error", bad)
+	for _, bad := range []string{
+		"", "abc", "10furlongs", "mm", ".", "e5", "1e", "1 0", "--1",
+		// The parsers of numbers in the hosts take these.
+		"0x1p4", "0x10", "0x1p-2mm", "1__0", "_1", "1_", "1_.5", "1e_5",
+		"inf", "+Inf", "-infinity", "nan", "infin", "nanmm",
+	} {
+		if got, err := ParseDim(bad); err == nil {
+			test.Errorf("ParseDim(%q) = %v, want an error", bad, got)
+		}
+	}
+}
+
+// A dimension is a finite number after the unit and the rounding:
+// doc/template.md#dimension.
+func TestADimensionIsFinite(test *testing.T) {
+	for _, bad := range []string{"1e400", "-1e400", "1e308", "1e307in"} {
+		_, err := ParseDim(bad)
+		if !errors.Is(err, errNotFinite) {
+			test.Errorf("ParseDim(%q): %v, want %v", bad, err, errNotFinite)
+		}
+	}
+	if got, err := ParseDim("1e300"); err != nil || got != 1e300 {
+		test.Errorf("ParseDim(1e300) = %v, %v", got, err)
+	}
+	if got, err := ParseDim("1e-400"); err != nil || got != 0 {
+		test.Errorf("ParseDim(1e-400) = %v, %v", got, err)
+	}
+	for _, bad := range []float64{math.Inf(1), math.Inf(-1), math.NaN()} {
+		if got, err := Points(bad); err == nil {
+			test.Errorf("Points(%v) = %v, want an error", bad, got)
 		}
 	}
 }

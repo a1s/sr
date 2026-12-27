@@ -4,8 +4,10 @@
 package geom
 
 import (
+	"errors"
 	"fmt"
 	"math"
+	"regexp"
 	"strconv"
 	"strings"
 )
@@ -58,6 +60,42 @@ var units = []struct {
 	{"in", 72},
 }
 
+// number is the grammar of a number in a template.
+//
+// It is spelled out, since the parser of each host takes more than this:
+// Go's reads hexadecimal floats and the names of the infinities.
+var number = regexp.MustCompile(strings.ReplaceAll(
+	`^[+-]?(?:DIGITS(?:\.(?:DIGITS)?)?|\.DIGITS)(?:[eE][+-]?DIGITS)?$`,
+	"DIGITS", "[0-9](?:_?[0-9])*"))
+
+// ParseNumber parses a number as doc/template.md#dimension spells it.
+//
+// One that is too large for a float comes back as an infinity.
+func ParseNumber(text string) (float64, error) {
+	if !number.MatchString(text) {
+		return 0, fmt.Errorf("not a number: %q", text)
+	}
+	value, err := strconv.ParseFloat(strings.ReplaceAll(text, "_", ""), 64)
+	if err != nil && !errors.Is(err, strconv.ErrRange) {
+		return 0, fmt.Errorf("not a number: %q", text)
+	}
+	return value, nil
+}
+
+// Points rounds a number of points to a dimension, which is finite.
+//
+// The check is of the result, since the rounding multiplies by a thousand:
+// 1e308 is finite, and is not a dimension.
+func Points(value float64) (float64, error) {
+	points := Round(value)
+	if math.IsInf(points, 0) || math.IsNaN(points) {
+		return 0, errNotFinite
+	}
+	return points, nil
+}
+
+var errNotFinite = errors.New("not finite")
+
 // ParseDim parses a dimension: a bare number in PostScript points,
 // or a number with one of the unit suffixes pt, mil, mm, cm, in.
 func ParseDim(spec string) (float64, error) {
@@ -65,22 +103,22 @@ func ParseDim(spec string) (float64, error) {
 	if text == "" {
 		return 0, fmt.Errorf("empty dimension")
 	}
+	perPt := 1.0
 	for _, unit := range units {
-		if !strings.HasSuffix(text, unit.suffix) {
-			continue
+		if before, found := strings.CutSuffix(text, unit.suffix); found {
+			text, perPt = strings.TrimSpace(before), unit.perPt
+			break
 		}
-		number := strings.TrimSpace(strings.TrimSuffix(text, unit.suffix))
-		value, err := strconv.ParseFloat(number, 64)
-		if err != nil {
-			return 0, fmt.Errorf("bad dimension %q", spec)
-		}
-		return Round(value * unit.perPt), nil
 	}
-	value, err := strconv.ParseFloat(text, 64)
+	value, err := ParseNumber(text)
 	if err != nil {
 		return 0, fmt.Errorf("bad dimension %q", spec)
 	}
-	return Round(value), nil
+	points, err := Points(value * perPt)
+	if err != nil {
+		return 0, fmt.Errorf("bad dimension %q: %w", spec, err)
+	}
+	return points, nil
 }
 
 // Box is an absolute rectangle. Y grows downward from the top-left of the page.
