@@ -13,6 +13,7 @@ package build
 import (
 	"crypto/sha256"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -20,6 +21,7 @@ import (
 	"strconv"
 	"strings"
 	gotime "time"
+	"unicode/utf8"
 
 	"github.com/a1s/sr/internal/data"
 	"github.com/a1s/sr/internal/expr"
@@ -34,8 +36,9 @@ import (
 type Options struct {
 	// TextParams are values supplied as text, parsed per the parameter's type.
 	TextParams map[string]string
-	// Values are values supplied already typed.
-	Values map[string]starlark.Value
+	// Values are values supplied as Go or Starlark values,
+	// read per the parameter's type when it is bound.
+	Values map[string]any
 	// BuildTime fixes BUILD_TIME. The zero value means now.
 	BuildTime gotime.Time
 	// StrictFonts resolves only fonts the template names by file or data.
@@ -67,6 +70,8 @@ type shared struct {
 	// resolvers are every font resolver in the document, since
 	// each template resolves relative to its own base directory.
 	resolvers []*fontres.Resolver
+	// machine is the fonts that those resolvers look a typeface up in.
+	machine *fontres.Machine
 	// declared is every data blob name any template in the document
 	// declares, so a generated name never takes one.
 	declared map[string]bool
@@ -229,6 +234,7 @@ func newEngine(report *tmpl.Report, opts Options) *engine {
 	buildTime = buildTime.UTC().Truncate(gotime.Second)
 
 	doc := &shared{
+		machine:     fontres.NewMachine(),
 		units:       map[*tmpl.Subreport]*unit{},
 		declared:    map[string]bool{},
 		blobNames:   map[string]string{},
@@ -299,6 +305,7 @@ func newUnit(report *tmpl.Report, opts Options, doc *shared) *unit {
 		images:    map[string]*decodedImage{},
 	}
 	item.resolver = fontres.NewResolver(report.BaseDir, opts.StrictFonts)
+	item.resolver.Machine = doc.machine
 	doc.resolvers = append(doc.resolvers, item.resolver)
 	for name := range report.DataByName {
 		doc.declared[name] = true
@@ -330,13 +337,7 @@ func (eng *engine) attach(item *unit) {
 	eng.blobs = item.blobs
 	eng.published = item.published
 	eng.images = item.images
-	item.resolver.Blob = func(name string) ([]byte, bool) {
-		raw, err := eng.blobBytes(name)
-		if err != nil {
-			return nil, false
-		}
-		return raw, true
-	}
+	item.resolver.Blob = eng.blobBytes
 }
 
 // pageGeometry is what this engine's own pages measure.
@@ -415,11 +416,10 @@ func (eng *engine) bindParams(required bool) error {
 				continue
 			}
 		} else {
-			if value, ok := eng.opts.Values[param.Name]; ok {
-				if !data.MatchesType(value, param.Type) {
-					return fmt.Errorf(
-						"parameter %q: the value supplied is %s, and the declared type is %s",
-						param.Name, value.Type(), param.Type)
+			if raw, ok := eng.opts.Values[param.Name]; ok {
+				value, err := suppliedValue(param, raw)
+				if err != nil {
+					return err
 				}
 				eng.ctx.params[param.Name] = value
 				continue
@@ -467,6 +467,24 @@ func (eng *engine) bindParams(required bool) error {
 		}
 	}
 	return nil
+}
+
+// suppliedValue reads the value a program supplied for a parameter.
+func suppliedValue(param *tmpl.Parameter, raw any) (starlark.Value, error) {
+	value, err := data.ParamValue(raw, param.Type, param.Format)
+	switch {
+	case err == nil:
+		return value, nil
+	case !errors.Is(err, data.ErrNilParam):
+		return nil, fmt.Errorf(
+			"parameter %q declared %s: %w", param.Name, param.Type, err)
+	case param.Required():
+		return nil, fmt.Errorf(
+			"parameter %q: %w, and this one has no default", param.Name, err)
+	}
+	return nil, fmt.Errorf(
+		"parameter %q: %w; leave the name out to take the default",
+		param.Name, err)
 }
 
 func (eng *engine) bindVariables() error {
@@ -625,7 +643,12 @@ func (eng *engine) blobBytes(name string) ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
-		content = expr.Str(value)
+		if raw, ok := value.(starlark.Bytes); ok {
+			// Bytes are the content itself, not the text that shows them.
+			content = string(raw)
+		} else {
+			content = expr.Str(value)
+		}
 	} else {
 		content = def.Content
 	}
@@ -657,7 +680,10 @@ func (eng *engine) publishBlob(name string) (string, error) {
 	}
 	def := eng.report.DataByName[name]
 	entry := &printout.Blob{}
-	if def != nil && def.Encoding == "" && def.Compress == "" {
+	// An expression can give bytes that are not text,
+	// and JSON would replace the ones that are not UTF-8.
+	if def != nil && def.Encoding == "" && def.Compress == "" &&
+		utf8.Valid(raw) {
 		entry.Content = string(raw)
 	} else {
 		entry.Encoding = "base64"

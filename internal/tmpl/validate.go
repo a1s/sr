@@ -211,11 +211,22 @@ func (psr *parser) validateNamespace(ns *namespace, shared *sharedNames) {
 				kind, name)
 		}
 	}
+	// No expression reads a group by its own name, so only these two
+	// give way to an application module, and a group's derived names below.
+	hidden := func(node *kdl.Node, kind, name string) {
+		if psr.opts.Runtime.IsModule(name) {
+			psr.errf(node, "",
+				"%s '%s' is an application module, which resolution puts first",
+				kind, name)
+		}
+	}
 	for _, param := range ns.params {
 		reserved(param.Node, "parameter", param.Name)
+		hidden(param.Node, "parameter", param.Name)
 	}
 	for _, variable := range ns.vars {
 		reserved(variable.Node, "variable", variable.Name)
+		hidden(variable.Node, "variable", variable.Name)
 	}
 	for _, group := range ns.groups {
 		reserved(group.Node, "group", group.Name)
@@ -225,6 +236,11 @@ func (psr *parser) validateNamespace(ns *namespace, shared *sharedNames) {
 			if expr.IsReserved(group.Name + suffix) {
 				psr.errf(group.Node, "",
 					"a group named '%s' derives '%s', which already exists",
+					group.Name, group.Name+suffix)
+			}
+			if psr.opts.Runtime.IsModule(group.Name + suffix) {
+				psr.errf(group.Node, "",
+					"a group named '%s' derives '%s', which is an application module",
 					group.Name, group.Name+suffix)
 			}
 		}

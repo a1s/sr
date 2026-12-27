@@ -138,6 +138,25 @@ func main() {
 }
 ```
 
+A program can give a template [functions and constants of its
+own](doc/template.md#modules-from-the-library), and name the files of the
+[typefaces](doc/template.md#registered-typefaces) that its templates use:
+
+```go
+err := sr.RegisterTypeface("Corporate Sans", "fonts/CorporateSans-Regular.ttf")
+
+tpl, err := sr.LoadTemplate("shipment.kdl",
+    sr.WithModule("units", map[string]any{
+        // An expression calls this as units.pounds(weight).
+        "pounds": func(weight decimal.Decimal) decimal.Decimal {
+            return weight.Mul(sr.Decimal("2.20462262"))
+        },
+    }))
+```
+
+A loaded template can be built any number of times, and in several
+goroutines at once.
+
 `sr.WritePDF` is `pdf.WriteFile`, re-exported for the common case
 of building and rendering in one place. Use the `pdf` package directly
 to render to a writer, or to a printout read back from a file:
@@ -150,6 +169,8 @@ err = pdf.Write(out, os.Stdout)
 A printout also serializes to NDJSON or CBOR with `out.WriteFile(path)`,
 which is the artifact worth archiving: rendering a printout read back
 gives the same PDF, byte for byte, as rendering the one it was built from.
+`printout.Join` makes [one document of several
+printouts](doc/printout.md#joining-printouts), with its pages numbered anew.
 
 Records may be `map[string]any` or structs; struct fields map to declared members
 by name, or by an `sr:"..."` tag. The CLI is a thin shell over this API.

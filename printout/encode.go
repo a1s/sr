@@ -206,13 +206,35 @@ func ReadNDJSON(reader io.Reader, dir string) (*Printout, error) {
 		}
 		first = false
 	}
-	for index := range out.Header.Fonts {
-		entry := &out.Header.Fonts[index]
-		if entry.ResolvedFile != "" && !filepath.IsAbs(entry.ResolvedFile) {
+	out.placeFonts(dir)
+	return &out, nil
+}
+
+// placeFonts notes where each font file named by a relative path is,
+// in a printout that was read from a directory.
+func (doc *Printout) placeFonts(dir string) {
+	for index := range doc.Header.Fonts {
+		entry := &doc.Header.Fonts[index]
+		if entry.ResolvedFile != "" && !isAbsolute(entry.ResolvedFile) {
 			entry.absFile = filepath.Join(dir, filepath.FromSlash(entry.ResolvedFile))
 		}
 	}
-	return &out, nil
+}
+
+// isAbsolute reports whether a path in a printout is absolute
+// on the platform that wrote it.
+//
+// filepath.IsAbs answers for the platform that reads it. Windows takes
+// /usr/share for a relative path, and Linux takes C:/Windows for one.
+func isAbsolute(path string) bool {
+	if filepath.IsAbs(path) || strings.HasPrefix(path, "/") {
+		return true
+	}
+	if len(path) < 3 || path[1:3] != ":/" {
+		return false
+	}
+	letter := path[0] | 0x20 // Lower case.
+	return 'a' <= letter && letter <= 'z'
 }
 
 // ReadFile reads a printout, choosing the encoding from the extension.
@@ -277,6 +299,7 @@ func ReadCBOR(reader io.Reader, dir string) (*Printout, error) {
 		}
 		first = false
 	}
+	out.placeFonts(dir)
 	return &out, nil
 }
 
@@ -362,7 +385,7 @@ func decodeMarks(raws []json.RawMessage, dir string) ([]Mark, error) {
 			if err := json.Unmarshal(raw, &image); err != nil {
 				return nil, err
 			}
-			if image.File != "" && !filepath.IsAbs(image.File) {
+			if image.File != "" && !isAbsolute(image.File) {
 				image.absFile = filepath.Join(dir, filepath.FromSlash(image.File))
 			}
 			out = append(out, &image)

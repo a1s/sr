@@ -20,7 +20,7 @@ type Style struct {
 
 // FaceInfo describes one face inside a font file.
 type FaceInfo struct {
-	File  string
+	// Index is the face's position inside its file.
 	Index int
 	// Family is name ID 16 where the font has one, and name ID 1 otherwise.
 	Family string
@@ -121,12 +121,12 @@ func tableOf(ld *ot.Loader, name string, size int) ([]byte, error) {
 // OS/2.fsSelection, else head.macStyle, else the subfamily string. That ranks
 // sources, not answers — the first table the face has decides, and the string
 // is read only when neither table is present, never because it disagrees.
-func describe(ld *ot.Loader, file string, index int) (*FaceInfo, error) {
+func describe(ld *ot.Loader, index int) (*FaceInfo, error) {
 	ft, err := openFace(ld)
 	if err != nil {
 		return nil, err
 	}
-	info := &FaceInfo{File: file, Index: index, Font: ft}
+	info := &FaceInfo{Index: index, Font: ft}
 	info.Ascender, info.Descender = hheaMetrics(ld)
 
 	nameTable, err := ld.RawTable(tag("name"))

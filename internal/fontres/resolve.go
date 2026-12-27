@@ -3,16 +3,13 @@
 package fontres
 
 import (
-	"bytes"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
-
-	ot "github.com/go-text/typesetting/font/opentype"
 )
 
 // Request is one `font` node: what the template asked for.
@@ -36,8 +33,8 @@ type Resolver struct {
 	Strict bool
 	// BaseDir resolves a relative `font file=`.
 	BaseDir string
-	// Blob returns a named data blob's bytes.
-	Blob func(name string) ([]byte, bool)
+	// Blob returns a named data blob's bytes, or why there are none.
+	Blob func(name string) ([]byte, error)
 	// Dirs overrides the machine's font directories. Empty means
 	// the platform's own, which is what a build uses; a test points it
 	// at a fixture directory so that the chain can be exercised without
@@ -52,10 +49,12 @@ type Resolver struct {
 	// Warnings describe the document: a typeface that reached the substitute,
 	// or a candidate substitute that is not in fact monospaced.
 	Warnings []Warning
+	// Machine is the fonts that no template names a file of.
+	// NewResolver makes one, and a build puts in its place
+	// the one that all its resolvers share.
+	Machine *Machine
 
-	table   map[faceKey]*FaceInfo
-	scanned bool
-	cache   map[string]*Face
+	cache map[string]*Face
 }
 
 type faceKey struct {
@@ -66,7 +65,8 @@ type faceKey struct {
 
 // NewResolver builds a resolver.
 func NewResolver(baseDir string, strict bool) *Resolver {
-	return &Resolver{BaseDir: baseDir, Strict: strict, cache: map[string]*Face{}}
+	return &Resolver{BaseDir: baseDir, Strict: strict,
+		Machine: NewMachine(), cache: map[string]*Face{}}
 }
 
 // aliases maps a family the machine may not have to one it probably does.
@@ -119,11 +119,12 @@ func (resolver *Resolver) resolve(req Request) (*Face, error) {
 		if resolver.Blob == nil {
 			return nil, fmt.Errorf("font %q: no data blobs are available", req.Name)
 		}
-		raw, ok := resolver.Blob(req.Data)
-		if !ok {
-			return nil, fmt.Errorf("font %q: no data blob named %q", req.Name, req.Data)
+		raw, err := resolver.Blob(req.Data)
+		if err != nil {
+			return nil, fmt.Errorf("font %q: %w", req.Name, err)
 		}
-		info, err := pickFace(raw, Style{Bold: req.Bold, Italic: req.Italic})
+		info, err := opened.pick(fontSource{blob: true, name: req.Data},
+			raw, Style{Bold: req.Bold, Italic: req.Italic})
 		if err != nil {
 			return nil, fmt.Errorf("font %q: data blob %q: %w", req.Name, req.Data, err)
 		}
@@ -142,7 +143,8 @@ func (resolver *Resolver) resolve(req Request) (*Face, error) {
 		if err != nil {
 			return nil, fmt.Errorf("font %q: %w", req.Name, err)
 		}
-		info, err := pickFace(raw, Style{Bold: req.Bold, Italic: req.Italic})
+		info, err := opened.pick(fontSource{name: path},
+			raw, Style{Bold: req.Bold, Italic: req.Italic})
 		if err != nil {
 			return nil, fmt.Errorf("font %q: %s: %w", req.Name, path, err)
 		}
@@ -159,25 +161,26 @@ func (resolver *Resolver) resolve(req Request) (*Face, error) {
 			req.Name, req.Typeface)
 	}
 
-	// Step 2: the machine's own fonts, matched by family here rather than by a
-	// platform matcher that answers every query.
-	if info := resolver.lookupHost(req.Typeface, req.Bold, req.Italic); info != nil {
-		face := newFace(info)
-		face.Requested = req.Typeface
-		face.ResolvedFile, face.ResolvedFace, face.ResolvedBy =
-			filepath.ToSlash(info.File), info.Family, ByHost
-		return face, nil
-	}
-
-	// Step 3: the family-alias table, each alias then looked for on the host.
-	for _, alias := range aliases[strings.ToLower(req.Typeface)] {
-		if info := resolver.lookupHost(alias, req.Bold, req.Italic); info != nil {
-			face := newFace(info)
+	// Step 2: the faces the program registered for the family, or else the
+	// machine's own, matched by family here rather than by a platform matcher
+	// that answers every query. Step 3: the family-alias table,
+	// each alias then looked for in the same way.
+	style := Style{Bold: req.Bold, Italic: req.Italic}
+	step := ByHost
+	for _, family := range append(
+		[]string{req.Typeface}, aliases[strings.ToLower(req.Typeface)]...) {
+		found, err := resolver.lookup(family, style)
+		if err != nil {
+			return nil, fmt.Errorf("font %q: %w", req.Name, err)
+		}
+		if found != nil {
+			face := newFace(found.info)
 			face.Requested = req.Typeface
 			face.ResolvedFile, face.ResolvedFace, face.ResolvedBy =
-				filepath.ToSlash(info.File), info.Family, ByAlias
+				filepath.ToSlash(found.file), found.info.Family, step
 			return face, nil
 		}
+		step = ByAlias
 	}
 
 	// Step 4: the last resort.
@@ -225,106 +228,101 @@ func (resolver *Resolver) checkDeclaredStyle(req Request, actual Style, source s
 	})
 }
 
-// lookupHost matches a family against the enumerated table, case-insensitively.
+// foundFace is a face that a lookup answers with, and the file it is in.
+type foundFace struct {
+	info *FaceInfo
+	file string
+}
+
+// lookup finds a face of a family, or returns nil where there is none.
 //
-// The answer is the first face that opens.
-// The table holds no other: see addFile.
+// A family that the program registered faces for is looked up among those,
+// and the host is not consulted for it.
 //
 // No rule here recovers a weight the format cannot express: bold is a boolean,
 // so a family offering Semibold, Bold and Black is matched on the bit.
-func (resolver *Resolver) lookupHost(family string, bold, italic bool) *FaceInfo {
-	resolver.scan()
-	want := faceKey{family: strings.ToLower(family), bold: bold, italic: italic}
-	if info, ok := resolver.table[want]; ok {
-		return info
+func (resolver *Resolver) lookup(
+	family string,
+	style Style,
+) (*foundFace, error) {
+	if resolver.Machine.registry.holds(strings.ToLower(family)) {
+		return resolver.Machine.registry.open(family, style)
 	}
-	// A family that has no italic or no bold face still answers
-	// with its regular one rather than reporting a miss.
-	for _, fallback := range []faceKey{
-		{want.family, bold, false},
-		{want.family, false, italic},
-		{want.family, false, false},
-	} {
-		if info, ok := resolver.table[fallback]; ok {
-			return info
+	return resolver.lookupHost(family, style), nil
+}
+
+// lookupHost matches a family against the machine's table,
+// case-insensitively. The answer is the first face that opens.
+//
+// The table lists only faces that opened, but it may be from
+// before this build. So a listed face can turn out to be gone,
+// or to be another, where its file changed and the platform
+// did not show it. The files are then read again, once in a build.
+func (resolver *Resolver) lookupHost(family string, style Style) *foundFace {
+	table := resolver.scan()
+	machine := resolver.Machine
+	for _, key := range relaxations(family, style) {
+		face, listed := table.faces[key]
+		if !listed {
+			continue
 		}
+		info, err := face.open(key)
+		if err == nil {
+			return &foundFace{info, face.file}
+		}
+		if !machine.rescanned {
+			machine.rescanned = true
+			resolver.adopt(hosts.rescan(resolver.Dirs, table))
+			return resolver.lookupHost(family, style)
+		}
+		resolver.note(fmt.Sprintf("warning: %v", err))
 	}
 	return nil
 }
 
-// scan enumerates the machine's fonts once.
-func (resolver *Resolver) scan() {
-	if resolver.scanned {
-		return
+// relaxations lists what a lookup tries, in order:
+// the declared style, and then a style with less in it.
+//
+// A family that has no italic or no bold face still answers
+// with its regular one rather than reporting a miss.
+func relaxations(family string, style Style) []faceKey {
+	name := strings.ToLower(family)
+	keys := []faceKey{{name, style.Bold, style.Italic}}
+	for _, key := range []faceKey{
+		{name, style.Bold, false},
+		{name, false, style.Italic},
+		{name, false, false},
+	} {
+		if !slices.Contains(keys, key) {
+			keys = append(keys, key)
+		}
 	}
-	resolver.scanned = true
-	resolver.table = map[faceKey]*FaceInfo{}
-	for _, path := range enumerateFontFiles(resolver.Dirs) {
-		resolver.addFile(path)
+	return keys
+}
+
+// scan returns the table of the machine's fonts,
+// which the resolvers of one build look at once between them.
+func (resolver *Resolver) scan() *hostTable {
+	if resolver.Machine.table == nil {
+		resolver.adopt(hosts.table(resolver.Dirs))
+	}
+	return resolver.Machine.table
+}
+
+// adopt makes a table the one this build reads,
+// and takes on what it says of the machine.
+func (resolver *Resolver) adopt(table *hostTable) {
+	resolver.Machine.table = table
+	for _, diagnostic := range table.diagnostics {
+		resolver.note(diagnostic)
 	}
 }
 
-// addFile reads every face in a file into the table.
-//
-// Collections are enumerated face by face: a .ttc holds several faces
-// and every one is a separate entry. On macOS two thirds of the installed
-// faces live in collections, so an enumeration that skips them does not work
-// there at all.
-//
-// Every face is opened here, in full, and one that will not open does not
-// enter the table.  So a damaged face does not hold a key against a good
-// face found after it, and a lookup never reaches it: a copy of the same
-// style answers, or else the next style, and the diagnostic says why.
-func (resolver *Resolver) addFile(path string) {
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		resolver.Diagnostics = append(resolver.Diagnostics, fmt.Sprintf("%s: %v", path, err))
-		return
-	}
-	// Neither branch is decided from the filename extension: filtering on
-	// .ttf/.ttc/.otf would satisfy the rule by accident while hiding real
-	// faces, which is the defect it exists to prevent.
-	if !looksLikeSFNT(raw) {
-		resolver.Diagnostics = append(resolver.Diagnostics,
-			fmt.Sprintf("%s: not an sfnt font; skipped", path))
-		return
-	}
-	loaders, err := ot.NewLoaders(bytes.NewReader(raw))
-	if err != nil {
-		resolver.Diagnostics = append(resolver.Diagnostics,
-			fmt.Sprintf(
-				"warning: %s: presents itself as a font and does not parse: %v",
-				path, err))
-		return
-	}
-	for index, ld := range loaders {
-		info, err := describe(ld, path, index)
-		if errors.Is(err, errBitmapOnly) {
-			resolver.Diagnostics = append(resolver.Diagnostics,
-				fmt.Sprintf("%s: face %d: %v; skipped", path, index, err))
-			continue
-		}
-		if err != nil {
-			resolver.Diagnostics = append(resolver.Diagnostics,
-				fmt.Sprintf("warning: %s: face %d: %v", path, index, err))
-			continue
-		}
-		if info.Family == "" {
-			resolver.Diagnostics = append(resolver.Diagnostics,
-				fmt.Sprintf("%s: face %d: no family name; skipped", path, index))
-			continue
-		}
-		key := faceKey{strings.ToLower(info.Family), info.Style.Bold, info.Style.Italic}
-		if prev, taken := resolver.table[key]; taken {
-			// The first found wins. This is not rare — a font installed in two
-			// directories, or an ornament face declaring its parent's family,
-			// will do it — so the loser is recorded rather than dropped.
-			resolver.Diagnostics = append(resolver.Diagnostics, fmt.Sprintf(
-				"%s face %d claims %s, which %s face %d already holds; the first is used",
-				path, index, key.describe(), prev.File, prev.Index))
-			continue
-		}
-		resolver.table[key] = info
+// note adds a diagnostic that no resolver of the build has yet.
+func (resolver *Resolver) note(diagnostic string) {
+	if !resolver.Machine.reported[diagnostic] {
+		resolver.Machine.reported[diagnostic] = true
+		resolver.Diagnostics = append(resolver.Diagnostics, diagnostic)
 	}
 }
 
@@ -401,7 +399,7 @@ func (resolver *Resolver) substitute() (*Face, error) {
 			if err != nil {
 				continue
 			}
-			info, err := pickFace(raw, Style{})
+			info, err := opened.pick(fontSource{name: path}, raw, Style{})
 			if err != nil {
 				continue
 			}
@@ -458,10 +456,9 @@ func (resolver *Resolver) searchDirs() []string {
 
 // HostFamilies lists the families the machine offers, for diagnostics.
 func (resolver *Resolver) HostFamilies() []string {
-	resolver.scan()
 	seen := map[string]bool{}
 	var out []string
-	for key := range resolver.table {
+	for key := range resolver.scan().faces {
 		if !seen[key.family] {
 			seen[key.family] = true
 			out = append(out, key.family)

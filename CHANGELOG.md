@@ -19,6 +19,43 @@
 - Refuse a font file with missing or damaged tables.
   Before, its text was measured with wrong widths.
 - When a font on the machine is damaged, use the next font that matches.
+- Add `WithModule`: give the expressions of a template functions
+  and constants of the program.
+- Read a string that `WithParam` gives as text, by the type and the format
+  of the parameter. Read other Go values as the values of a record.
+  A time that is given to a `date` parameter is now the start of its day.
+- Refuse `nil`, durations, and bytes as parameter values. In an `object`
+  or a `list` parameter, refuse a value that an expression cannot hold,
+  such as a function. Before, it became `None`.
+- Accept every integer and float type, pointers, slices, and structs in
+  declared record members. Before, an `int32` or a `[]string` was refused.
+- Refuse a value that contains itself, or that is more than 100 records
+  or lists deep. Before, a value that contains itself stopped the program.
+- Keep a `time.Duration` and a `[]byte` as a duration
+  and bytes in a field that the template does not declare.
+  Before, they became an integer and a list of integers.
+- Read a `float32` by its own digits.
+  Before, 19.99 became 19.989999771118164.
+- Read a `*big.Int` as an integer. Before, it became an empty record.
+- Keep the zeros at the end of a decimal in a `string` member.
+  Before, 5.00 became "5".
+- Refuse a record of a subreport that has a key that is not a string.
+- Use the bytes that a `data` expression gives as they are.
+- When the `data` expression of a font fails, give the cause in the error.
+  Before, the error said that the `data` node did not exist.
+- In a glyph warning, use the name that the font has in the printout.
+  Before, a warning from a subreport could name a font of its host.
+- Add `printout.Join`: make one document from several printouts.
+- Add `RegisterTypeface`: set a typeface from the files that the program names.
+- Read the fonts of the machine once, and again only when a font file changes.
+  Before, each build read them all.
+- Keep the last font faces that were used open between builds.
+- Report the diagnostics about the fonts of the machine once for each build.
+  Before, each subreport template that used these fonts repeated them.
+- Find the font files of a printout that is read from CBOR.
+  Before, a relative path was not read from the directory of the printout.
+- When a printout is read, keep the absolute paths of all platforms.
+  Before, Windows read `/usr/share` as a relative path.
 - Update dependencies.
 
 ## [0.2.0] - 2026-11-08

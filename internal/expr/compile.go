@@ -55,11 +55,16 @@ type Program struct {
 // which is the one thing the caller does not know. See located.
 const exprFile = "expr"
 
+// Compile parses and compiles one expression, with no application modules.
+func Compile(where, source string) (*Program, error) {
+	return (*Runtime)(nil).Compile(where, source)
+}
+
 // Compile parses and compiles one expression.
 //
 // where is a human-readable location -- file, node path, property --
 // that the compiled program carries, for a diagnostic raised later.
-func Compile(where, source string) (*Program, error) {
+func (runtime *Runtime) Compile(where, source string) (*Program, error) {
 	expr, err := fileOptions.ParseExpr(exprFile, source, 0)
 	if err != nil {
 		return nil, parseError(source, err)
@@ -86,7 +91,8 @@ func Compile(where, source string) (*Program, error) {
 	if name, pos := findBlocked(expr); name != "" {
 		return nil, located(source, pos, blockedUniversals[name])
 	}
-	params := freeNames(expr)
+	predeclared := runtime.predeclared()
+	params := freeNames(expr, predeclared)
 
 	prog := &Program{
 		Source: source,
@@ -114,7 +120,7 @@ func Compile(where, source string) (*Program, error) {
 
 	thread := &starlark.Thread{Name: "compile"}
 	globals, err := starlark.ExecFileOptions(fileOptions,
-		thread, where, src.String(), Predeclared)
+		thread, where, src.String(), predeclared)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", where, err)
 	}
@@ -142,7 +148,7 @@ func (program *Program) Call(
 // which become the compiled function's parameters. It must run after the
 // resolver, which is what distinguishes a free name from a comprehension's
 // own loop variable.
-func freeNames(expr syntax.Expr) []string {
+func freeNames(expr syntax.Expr, predeclared starlark.StringDict) []string {
 	seen := map[string]bool{}
 	var names []string
 	syntax.Walk(expr, func(node syntax.Node) bool {
@@ -150,7 +156,7 @@ func freeNames(expr syntax.Expr) []string {
 		if !ok || !isFree(id) {
 			return true
 		}
-		if IsPredeclared(id.Name) || seen[id.Name] {
+		if predeclared.Has(id.Name) || seen[id.Name] {
 			return true
 		}
 		seen[id.Name] = true

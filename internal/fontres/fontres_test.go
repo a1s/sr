@@ -2,6 +2,7 @@ package fontres
 
 import (
 	"encoding/binary"
+	"errors"
 	"math"
 	"os"
 	"path/filepath"
@@ -46,7 +47,8 @@ func TestExplicitResolution(test *testing.T) {
 // would then describe the face wrongly, so resolution warns.
 func TestDeclaredStyleAgainstTheFile(test *testing.T) {
 	resolver := NewResolver(fontDir, true)
-	_, err := resolver.Resolve(Request{Name: "body", File: "Go-Regular.ttf", Size: 9, Bold: true})
+	_, err := resolver.Resolve(
+		Request{Name: "body", File: "Go-Regular.ttf", Size: 9, Bold: true})
 	if err != nil {
 		test.Fatal(err)
 	}
@@ -59,7 +61,8 @@ func TestDeclaredStyleAgainstTheFile(test *testing.T) {
 
 	// The face carries what was declared: nothing to report.
 	resolver = NewResolver(fontDir, true)
-	_, err = resolver.Resolve(Request{Name: "heading", File: "Go-Bold.ttf", Size: 9, Bold: true})
+	_, err = resolver.Resolve(
+		Request{Name: "heading", File: "Go-Bold.ttf", Size: 9, Bold: true})
 	if err != nil {
 		test.Fatal(err)
 	}
@@ -96,11 +99,12 @@ func TestStrictModeRefusesATypeface(test *testing.T) {
 func TestDataBlobResolution(test *testing.T) {
 	raw := mustReadFont(test)
 	resolver := NewResolver(fontDir, true)
-	resolver.Blob = func(name string) ([]byte, bool) {
+	errNone := errors.New("there is no such blob")
+	resolver.Blob = func(name string) ([]byte, error) {
 		if name == "embedded" {
-			return raw, true
+			return raw, nil
 		}
-		return nil, false
+		return nil, errNone
 	}
 	face, err := resolver.Resolve(Request{Name: "body", Data: "embedded", Size: 9})
 	if err != nil {
@@ -109,8 +113,9 @@ func TestDataBlobResolution(test *testing.T) {
 	if face.ResolvedBy != ByExplicit || face.ResolvedData != "embedded" || face.ResolvedFile != "" {
 		test.Errorf("an embedded font names a data entry: %+v", face)
 	}
-	if _, err := resolver.Resolve(Request{Name: "x", Data: "nonesuch", Size: 9}); err == nil {
-		test.Error("want an error for an unknown data blob")
+	_, err = resolver.Resolve(Request{Name: "x", Data: "nonesuch", Size: 9})
+	if !errors.Is(err, errNone) {
+		test.Errorf("error = %v, want the reason the blob gave", err)
 	}
 }
 
@@ -190,7 +195,8 @@ func TestWrap(test *testing.T) {
 			test.Errorf("line %q measures %v, over the 60 pt box", line, width)
 		}
 	}
-	if got := strings.Join(strings.Fields(strings.Join(lines, " ")), " "); got != text {
+	got := strings.Join(strings.Fields(strings.Join(lines, " ")), " ")
+	if got != text {
 		test.Errorf("wrapping lost or changed text:\n got %q\nwant %q", got, text)
 	}
 }
@@ -289,7 +295,8 @@ func TestHostEnumerationFindsTheCommittedFamily(test *testing.T) {
 	}
 
 	// The bold face is a separate entry, matched on the style bit.
-	other, err := resolver.Resolve(Request{Name: "bold", Typeface: "Go", Size: 9, Bold: true})
+	other, err := resolver.Resolve(
+		Request{Name: "bold", Typeface: "Go", Size: 9, Bold: true})
 	if err != nil {
 		test.Fatal(err)
 	}
@@ -516,7 +523,8 @@ func buildCollection(test *testing.T, names ...string) []byte {
 func TestCollectionFaceIsChosenByStyle(test *testing.T) {
 	dir := test.TempDir()
 	path := filepath.Join(dir, "Go.ttc")
-	err := os.WriteFile(path, buildCollection(test, "Go-Regular.ttf", "Go-Bold.ttf"), 0o644)
+	err := os.WriteFile(path,
+		buildCollection(test, "Go-Regular.ttf", "Go-Bold.ttf"), 0o644)
 	if err != nil {
 		test.Fatal(err)
 	}
@@ -558,7 +566,8 @@ func TestCollectionFaceIsChosenByStyle(test *testing.T) {
 func TestCollectionWithoutTheDeclaredStyle(test *testing.T) {
 	dir := test.TempDir()
 	path := filepath.Join(dir, "Go.ttc")
-	err := os.WriteFile(path, buildCollection(test, "Go-Regular.ttf", "Go-Bold.ttf"), 0o644)
+	err := os.WriteFile(path,
+		buildCollection(test, "Go-Regular.ttf", "Go-Bold.ttf"), 0o644)
 	if err != nil {
 		test.Fatal(err)
 	}
@@ -618,7 +627,7 @@ func TestADamagedFirstFaceIsNotReplacedByTheNext(test *testing.T) {
 		} {
 			test.Run(item.name+"/"+source, func(test *testing.T) {
 				resolver := NewResolver(dir, true)
-				resolver.Blob = func(string) ([]byte, bool) { return raw, true }
+				resolver.Blob = func(string) ([]byte, error) { return raw, nil }
 				request.Name, request.Size = "body", 9
 				request.Bold, request.Italic = item.bold, item.italic
 
@@ -754,7 +763,7 @@ func TestAFaceNeedsItsTables(test *testing.T) {
 	for _, item := range cases {
 		test.Run(item.name, func(test *testing.T) {
 			resolver := NewResolver("", true)
-			resolver.Blob = func(string) ([]byte, bool) { return item.raw, true }
+			resolver.Blob = func(string) ([]byte, error) { return item.raw, nil }
 			_, err := resolver.Resolve(Request{Name: "body", Data: "face", Size: 9})
 			if err == nil || !strings.Contains(err.Error(), item.want) {
 				test.Errorf("Resolve: %v, want it to say %q", err, item.want)
