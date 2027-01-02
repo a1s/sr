@@ -86,6 +86,8 @@
 - Keep the last `mintailrows` rows of a group on the page of its summary.
 - Apply `keeptogether` and `minrows` to a group that prints no title too.
 - Print the last summary of each group when groups are nested.
+- Cut a detail band that is too tall for a page at the position
+  where it starts.
 - Try a band that is too tall for its page on the next page,
   where the header can be smaller.
 - Put a title or a summary that overflows at the top of an empty page
@@ -102,6 +104,8 @@
 - In an inline subreport whose columns start below the top of the page,
   do not eject from a column that has no band in it, for `keeptogether`
   or `require`.
+- In the columns of an inline subreport, do not move a group or a band
+  to a column that has no more room than the column before it.
 - Update dependencies.
 
 ## [0.2.0] - 2026-11-08

@@ -54,8 +54,10 @@ type frame struct {
 	// inside it were drawn lower. Each column that the frame opens
 	// draws them again, and a band across them goes below.
 	start float64
-	// lead is how much lower the content of this page begins than that
-	// of a later page: the height of a swapped title, on the first page.
+	// lead is how much lower the content of this frame begins on this page
+	// than on a later one: by the height of a swapped title on the first page,
+	// and, on the page that an inline subreport's columns are grafted on,
+	// by how far down the host's frame was filled.
 	lead float64
 }
 
@@ -63,8 +65,8 @@ type frame struct {
 // which is the most that a band could get.
 //
 // It is the room on the page being built, since a page's headers are measured
-// when it opens. Only a swapped title is known not to come again,
-// so the height is taken as if the title were not there.
+// when it opens. Only what makes the lead is known not to come again,
+// so the height is taken as if it were not there.
 // See doc/layout.md#placing-a-band.
 func (fr *frame) emptyHeight() float64 {
 	return geom.Round(fr.bottom - fr.start + fr.lead)
@@ -73,7 +75,7 @@ func (fr *frame) emptyHeight() float64 {
 // empty reports whether the current column offers as much room
 // as an empty one, so that no eject could give a band more.
 //
-// No column below a swapped title is empty, since the next page offers more.
+// No column with a lead is empty, since the next page offers more.
 // See doc/layout.md#extent-and-fill.
 func (fr *frame) empty() bool {
 	return fr.fillY <= geom.Round(fr.start-fr.lead)
@@ -100,6 +102,16 @@ func (fr *frame) settleBottoms() {
 		child.bottom = geom.Round(child.outerBottom - child.footerHeight)
 		child.settleBottoms()
 	}
+}
+
+// inside reports whether this frame is somewhere inside another.
+func (fr *frame) inside(other *frame) bool {
+	for parent := fr.parent; parent != nil; parent = parent.parent {
+		if parent == other {
+			return true
+		}
+	}
+	return false
 }
 
 // available is the space remaining for a band.

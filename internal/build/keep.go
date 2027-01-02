@@ -34,6 +34,9 @@ type ahead struct {
 	// total is the height of the bands so far, and rows the printed rows.
 	total float64
 	rows  int
+	// frame is the outermost frame that a measured band goes to,
+	// and nil while there is none.
+	frame *frame
 	// enough is whether the lookahead has all that its question needs.
 	enough bool
 }
@@ -93,6 +96,10 @@ func (seen *ahead) add(sec *tmpl.Section) error {
 	measured, err := seen.eng.measurePrinting(sec)
 	if err != nil {
 		return err
+	}
+	fr := seen.eng.frames.frameOf[sec]
+	if seen.frame == nil || seen.frame.inside(fr) {
+		seen.frame = fr
 	}
 	seen.total = geom.Round(seen.total + measured.height)
 	seen.enough = !geom.Fits(seen.total, seen.limit)
@@ -212,7 +219,9 @@ func (seen *ahead) rest(index, position int, summary bool) error {
 // See doc/layout.md#how-they-combine.
 //
 // prints says whether the title prints. A group with no title to print
-// keeps its rows together all the same, but tests no eject node.
+// tests no eject node, and keeps its bands together in the frame they go to.
+// A minrows of 1 then asks for nothing: it leaves one row, and no other band
+// that the row could share a column with.
 func (eng *engine) keepTogether(
 	level, index int, fr *frame, prints bool, groupFold *fold,
 ) error {
@@ -235,20 +244,25 @@ func (eng *engine) keepTogether(
 		// No eject could give the group more room.
 		return nil
 	}
+	least := 1
+	if !prints {
+		least = 2
+	}
 	// The whole run holds its first rows,
 	// so keeptogether wants at least what minrows does.
-	if group.KeepTogether || group.MinRows > 0 {
+	if group.KeepTogether || group.MinRows >= least {
 		rows := group.MinRows
 		if group.KeepTogether {
 			rows = 0
 		}
-		extent, err := eng.extent(level, index, fr, prints, rows)
+		extent, within, err := eng.extent(level, index, fr, prints, rows)
 		if err != nil {
 			return err
 		}
-		wanted = max(wanted, extent)
+		// A title that prints is the outermost band, so this is its frame.
+		fr, wanted = within, max(wanted, extent)
 	}
-	if geom.Fits(wanted, fr.available()) {
+	if fr.empty() || geom.Fits(wanted, fr.available()) {
 		return nil
 	}
 	return eng.eject(fr, kind, toKeep, groupFold)
@@ -258,9 +272,15 @@ func (eng *engine) keepTogether(
 //
 // It goes to the end of the run and its summary, or, where rows is not 0,
 // through that many printed rows, or all of them where the run has fewer.
+//
+// The frame it returns is the one whose column has to hold them:
+// the outermost that a measured band goes to. That is fr, the group's own,
+// for a title or a summary of the group. Rows alone go to the group's columns,
+// where fr is filled as low as the deepest column and says nothing of the room
+// in the current one.
 func (eng *engine) extent(
 	level, index int, fr *frame, prints bool, rows int,
-) (float64, error) {
+) (float64, *frame, error) {
 	seen := &ahead{limit: fr.emptyHeight(), most: rows, measuring: true}
 	err := eng.look(seen, func() error {
 		if prints {
@@ -276,7 +296,10 @@ func (eng *engine) extent(
 		}
 		return seen.rest(index, level, rows == 0)
 	})
-	return min(seen.total, seen.limit), err
+	if seen.frame != nil {
+		fr = seen.frame
+	}
+	return min(seen.total, fr.emptyHeight()), fr, err
 }
 
 // keepTail ejects before a detail band where it is the first of the rows that
@@ -284,12 +307,15 @@ func (eng *engine) extent(
 //
 // Each run is tested once, at the first printed row from which no more
 // than mintailrows are left. What is measured goes from that row through
-// the group's summary. See doc/layout.md#group-minrows-and-mintailrows.
+// the group's summary. A run whose summary does not print has nothing
+// to keep its last rows with, and is left alone.
+// See doc/layout.md#group-minrows-and-mintailrows.
 //
 // The record's item variables have folded, and itemFold is that fold.
 func (eng *engine) keepTail(index int, fr *frame, itemFold *fold) error {
 	for position, group := range eng.groups {
-		if eng.groupTailed[position] || group.MinTailRows < 1 {
+		if group.Summary == nil || group.MinTailRows < 1 ||
+			eng.groupTailed[position] {
 			continue
 		}
 		left, err := eng.rowsLeft(index, position, group.MinTailRows+1)
@@ -301,6 +327,13 @@ func (eng *engine) keepTail(index int, fr *frame, itemFold *fold) error {
 		}
 		eng.groupTailed[position] = true
 		if fr.empty() {
+			continue
+		}
+		prints, err := eng.summaryPrints(index, position)
+		if err != nil {
+			return err
+		}
+		if !prints {
 			continue
 		}
 		seen := &ahead{limit: fr.emptyHeight(), measuring: true}
@@ -318,6 +351,31 @@ func (eng *engine) keepTail(index int, fr *frame, itemFold *fold) error {
 		}
 	}
 	return nil
+}
+
+// summaryPrints looks ahead to the end of a group's run,
+// and answers the printwhen of its summary there.
+//
+// The record's item variables have folded, and its row prints.
+func (eng *engine) summaryPrints(index, position int) (bool, error) {
+	summary := eng.groups[position].Summary
+	if summary == nil || summary.PrintWhen == nil {
+		return summary != nil, nil
+	}
+	prints := false
+	seen := &ahead{limit: math.Inf(1)}
+	err := eng.look(seen, func() error {
+		if err := seen.row(true); err != nil {
+			return err
+		}
+		err := seen.rest(index, position, false)
+		if err != nil {
+			return err
+		}
+		prints, err = eng.bandPrints(summary, eng.frames.frameOf[summary])
+		return err
+	})
+	return prints, err
 }
 
 // rowsLeft counts the printed rows left in a group's run, up to most.

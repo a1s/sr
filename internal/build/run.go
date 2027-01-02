@@ -291,11 +291,14 @@ func (fr *frame) open() error {
 //
 // They begin where the host is filled rather than where it begins, and stay
 // there for the rest of the page: the space above belongs to the host.
+// A later page has that space too, which is their lead on this one.
 func openGrafted(host *frame, from int) error {
+	lead := geom.Round(host.fillY - host.start + host.lead)
 	for _, child := range host.children[from:] {
 		child.graftTop = host.fillY
 		child.outerTop = host.fillY
 		child.outerBottom = host.bottom
+		walkFrom(child, func(fr *frame) { fr.lead = lead })
 		if err := child.open(); err != nil {
 			return err
 		}

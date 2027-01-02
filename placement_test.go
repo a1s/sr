@@ -494,22 +494,184 @@ func TestTheKeepRulesApplyToAGroupWithNoTitle(test *testing.T) {
 	}
 }
 
-// The columns of an inline subreport begin where the host is filled.
-// One with no band in it is empty there too, so no keep rule ejects from it.
-func TestAnInlineSubreportsFirstColumnIsEmptyWhereItBegins(test *testing.T) {
-	src := loopTemplate(`  records { member "rows" type="list" }
-`, `    embedded "sub" {
-      records { member "a" type="int" }
-      columns count=2 gap=10
-`+groupA("keeptogether=#true", band("title", "height=10", shown("T")),
-		numbered("height=10"))+"    }\n"+
-		spacer(40)+band("detail", "height=10", shown("host")+
-		`; subreport embedded="sub" data="rows" inline=#true seq=1`))
-	rows := make([]any, 5)
+// inColumns returns the texts of a printout's first page,
+// by the left edge that they share.
+func inColumns(doc *Printout) map[float64][]string {
+	out := map[float64][]string{}
+	for _, mark := range texts(doc.Pages[0]) {
+		out[mark.Box.Left] = append(out[mark.Box.Left], mark.Lines[0])
+	}
+	return out
+}
+
+// A group that prints no title, and that has columns of its own,
+// is measured against the column that its rows go to,
+// not against the deepest one. See doc/layout.md#group-keeptogether.
+func TestAnUntitledGroupIsMeasuredInItsOwnColumns(test *testing.T) {
+	hidden := band("title", `height=6 printwhen="False"`, shown("T"))
+	long := []int{1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2}
+	for _, one := range []struct {
+		name, props, title string
+		keys               []int
+		left, right        int
+	}{
+		{"default", "", "", long, 9, 4},
+		{"suppressed title", "", hidden, long, 9, 4},
+		{"minrows", "minrows=2", "", long, 9, 4},
+		{"keeptogether", "keeptogether=#true", "", long, 9, 4},
+		// The second run does not fit below the first, and moves
+		// to the next column, not to the next page.
+		{"keeptogether moves", "keeptogether=#true", "",
+			[]int{1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2}, 5, 6},
+	} {
+		test.Run(one.name, func(test *testing.T) {
+			src := loopTemplate(keyedMembers, groupA(one.props,
+				twoColumns, one.title, numbered("height=10")))
+			doc := buildString(test, src, keyedRows(one.keys...))
+			if got := len(doc.Pages); got != 1 {
+				test.Errorf("pages = %d, want 1", got)
+			}
+			got := inColumns(doc)
+			if len(got[5]) != one.left || len(got[105]) != one.right {
+				test.Errorf("columns = %v, want %d rows and %d",
+					got, one.left, one.right)
+			}
+		})
+	}
+}
+
+// A row that no title and no summary prints beside is kept with nothing:
+// it splits as any band does, and it does not stop the columns balancing.
+// See doc/layout.md#group-minrows-and-mintailrows.
+func TestARowAloneIsNotKeptTogether(test *testing.T) {
+	never := func(kind string) string {
+		return band(kind, `height=6 printwhen="False"`, shown("X"))
+	}
+	for _, one := range []struct {
+		name, bands string
+	}{
+		{"none", ""},
+		{"suppressed", never("title") + never("summary")},
+	} {
+		// The last row is the first of its run, or only the last of one.
+		for _, last := range []int{1, 2} {
+			name := fmt.Sprintf("%s/last key %d", one.name, last)
+			test.Run(name, func(test *testing.T) {
+				src := loopTemplate(keyedMembers, groupA("", one.bands,
+					band("detail", "split=#true", tall(8))))
+				doc := buildString(test, src, keyedRows(1, last))
+				var lines []int
+				for _, page := range doc.Pages {
+					for _, mark := range texts(page) {
+						lines = append(lines, len(mark.Lines))
+					}
+				}
+				if want := []int{8, 7, 1}; !slices.Equal(lines, want) {
+					test.Errorf("lines = %d, want %d", lines, want)
+				}
+
+				src = loopTemplate(keyedMembers,
+					"    columns count=2 gap=10 balance=#true\n"+
+						groupA("", one.bands, numbered("height=10")))
+				doc = buildString(test, src,
+					keyedRows(1, 1, 1, 1, 1, 1, 1, 1, 1, last))
+				got := inColumns(doc)
+				if len(got[5]) != 5 || len(got[105]) != 5 {
+					test.Errorf("columns = %v, want 5 rows in each", got)
+				}
+			})
+		}
+	}
+}
+
+// grafted returns a template whose one detail band runs an inline subreport
+// of these bands, in columns that begin this far down the page.
+func grafted(height int, bands string) string {
+	return loopTemplate("  records { member \"rows\" type=\"list\" }\n",
+		"    embedded \"sub\" {\n"+keyedMembers+bands+"    }\n"+
+			spacer(height-10)+band("detail", "height=10", shown("host")+
+			`; subreport embedded="sub" data="rows" inline=#true seq=1`))
+}
+
+// graftedRows returns the one record of a grafted template,
+// with this many rows of one key.
+func graftedRows(count int) []map[string]any {
+	rows := make([]any, count)
 	for index := range rows {
 		rows[index] = map[string]any{"a": 1}
 	}
-	doc := buildString(test, src, []map[string]any{{"rows": rows}})
-	wantPages(test, doc,
-		[][]string{{"host", "T", "r1", "r2", "r3", "r4", "r5"}})
+	return []map[string]any{{"rows": rows}}
+}
+
+// The columns of an inline subreport begin where the host is filled,
+// and the next page offers them more. So none of them is empty there,
+// and what belongs together moves to the next page where that holds it.
+// See doc/layout.md#extent-and-fill.
+func TestAGraftedColumnIsNotEmptyWhereItBegins(test *testing.T) {
+	title, row := band("title", "height=10", shown("T")), numbered("height=10")
+	for _, one := range []struct {
+		name, bands string
+		height      int
+		rows        int
+		want        []string
+	}{
+		{"a title with its first row", groupA("", title, row), 75, 3,
+			[]string{"T", "r1", "r2", "r3"}},
+		{"keeptogether", groupA("keeptogether=#true", title, row), 60, 4,
+			[]string{"T", "r1", "r2", "r3", "r4"}},
+		{"the last row with its summary", groupA("", row,
+			band("summary", "height=10", shown("S"))), 75, 1,
+			[]string{"r1", "S"}},
+		{"a require", numbered("height=10",
+			`eject when="ITEM_NUMBER == 1" require=50`), 60, 2,
+			[]string{"r1", "r2"}},
+		{"orphans and widows",
+			band("detail", "split=#true orphans=5 widows=5", tall(8)), 60, 1,
+			[]string{"a1"}},
+	} {
+		for _, columns := range []string{"    columns count=1\n", twoColumns} {
+			name := one.name + "/" + strings.TrimSpace(columns)
+			test.Run(name, func(test *testing.T) {
+				doc := buildString(test, grafted(one.height,
+					columns+one.bands), graftedRows(one.rows))
+				wantPages(test, doc, [][]string{{"host"}, one.want})
+			})
+		}
+	}
+}
+
+// A band that no page holds whole is still cut in a grafted column
+// where it is.
+func TestABandTooTallIsCutInAGraftedColumn(test *testing.T) {
+	doc := buildString(test, grafted(60, "    columns count=1\n"+
+		band("detail", "split=#true orphans=5 widows=15", tall(18))),
+		graftedRows(1))
+	wantPages(test, doc, [][]string{{"host", "a1"}, {"a6"}})
+}
+
+// What a later page offers a grafted column counts all that began it lower
+// on this page: the host's bands, a swapped title, and the columns around it.
+//
+// The band is as tall as a page, so less than all of it would cut the band.
+func TestTheLeadOfAGraftedColumnAddsUp(test *testing.T) {
+	whole := "    columns count=1\n" +
+		band("detail", "split=#true orphans=15", tall(15))
+	swapped := strings.Replace(grafted(20, whole), "title height=10",
+		"title swapheader=#true height=10", 1)
+	inner := "    embedded \"inner\" {\n" + keyedMembers + whole + "    }\n"
+	nested := grafted(50, inner+"    columns count=1\n"+
+		band("detail", "height=10", shown("mid")+
+			`; subreport embedded="inner" data="[{'a': 1}]" inline=#true seq=1`))
+	for _, one := range []struct {
+		name, src string
+		first     []string
+	}{
+		{"below a swapped title", swapped, []string{"host"}},
+		{"inside a grafted column", nested, []string{"host", "mid"}},
+	} {
+		test.Run(one.name, func(test *testing.T) {
+			doc := buildString(test, one.src, graftedRows(1))
+			wantPages(test, doc, [][]string{one.first, {"a1"}})
+		})
+	}
 }
