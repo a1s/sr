@@ -24,6 +24,10 @@ func (eng *engine) run() error {
 		eng.groupOpen = append(eng.groupOpen, false)
 		eng.groupOpening = append(eng.groupOpening, false)
 		eng.groupFold = append(eng.groupFold, nil)
+		eng.groupTailed = append(eng.groupTailed, false)
+	}
+	if eng.fixedKeys = eng.keysAreFixed(); eng.fixedKeys {
+		eng.keys = map[int][]starlark.Value{}
 	}
 
 	// Everything built before the first record enters the loop reads
@@ -49,6 +53,9 @@ func (eng *engine) run() error {
 		if err := eng.startPage(false, nil); err != nil {
 			return err
 		}
+		// No eject began the first page, so a band that fits nowhere on it
+		// is carried to the next one: see doc/layout.md#placing-a-band.
+		eng.sheet.carries = true
 	}
 	if title := layout.Body.Title; title != nil {
 		if err := eng.placeReportTitle(title); err != nil {
@@ -64,7 +71,7 @@ func (eng *engine) run() error {
 
 	// The last record's detail is committed, then every remaining
 	// group summary innermost-first, then the report's summary.
-	if err := eng.closeGroups(len(eng.groups) - 1); err != nil {
+	if err := eng.closeGroups(0); err != nil {
 		return err
 	}
 
@@ -150,6 +157,7 @@ func (eng *engine) startPage(resumed bool, advanced []advancedGroup) error {
 		// and a grafted frame is back at the top of the host's.
 		fr.fragment = nil
 		fr.graftTop = 0
+		fr.lead = 0
 		if fr.parent != nil {
 			fr.left = fr.parent.left
 			if fr.columnCount > 1 {
@@ -160,23 +168,50 @@ func (eng *engine) startPage(resumed bool, advanced []advancedGroup) error {
 		}
 	})
 
-	// swapheader puts the title at the top of the page frame, and that page's
-	// header is reserved below it. Content on page 1 starts that much lower.
-	if eng.swapTitle != nil {
-		page.top, page.bottom = page.outerTop, page.outerBottom
-		page.fillY = page.top
-		measured, err := eng.measureSection(eng.swapTitle,
-			eng.frames.scopesOf[eng.swapTitle], page, page.outerBottom-page.outerTop)
-		if err != nil {
+	if title := eng.swapTitle; title != nil {
+		eng.swapTitle = nil
+		return eng.placeSwappedTitle(title)
+	}
+	return openFrames(page)
+}
+
+// placeSwappedTitle places a swapheader title, and opens the page's frames.
+//
+// The title goes at the top of the page frame, and that page's header is
+// reserved below it. Content on page 1 starts that much lower than on a later
+// page, so no column of the page counts as empty.
+//
+// A title taller than the page frame is an overflow. Where that is allowed,
+// it is placed as a title that is not swapped would be, below the page header.
+// See doc/layout.md#swapheader-and-swapfooter.
+func (eng *engine) placeSwappedTitle(sec *tmpl.Section) error {
+	page := eng.frames.page
+	page.top, page.bottom = page.outerTop, page.outerBottom
+	page.fillY = page.top
+	room := geom.Round(page.outerBottom - page.outerTop)
+	measured, err := eng.measureSection(sec, eng.frames.scopesOf[sec], page, room)
+	if err != nil {
+		return err
+	}
+	eng.swapPrinted = measured.printed
+	if !measured.printed {
+		return openFrames(page)
+	}
+	if !geom.Fits(measured.height, room) {
+		if err := eng.tooTall(measured, room); err != nil {
 			return err
 		}
-		if measured.printed {
-			eng.commit(measured, page, page.outerTop)
-			eng.drew(measured)
-			page.outerTop = geom.Round(page.outerTop + measured.height)
+		if err := openFrames(page); err != nil {
+			return err
 		}
-		eng.swapTitle = nil
+		eng.commit(measured, page, page.fillY)
+		eng.placed(measured)
+		return nil
 	}
+	eng.commit(measured, page, page.outerTop)
+	eng.drew(measured)
+	page.outerTop = geom.Round(page.outerTop + measured.height)
+	eng.frames.walk(func(fr *frame) { fr.lead = measured.height })
 	return openFrames(page)
 }
 
@@ -247,6 +282,8 @@ func (fr *frame) open() error {
 			return err
 		}
 	}
+	// A header drawn in a frame inside this one has moved this one's fill.
+	fr.start = fr.fillY
 	return nil
 }
 
@@ -333,6 +370,7 @@ func (eng *engine) consume(index int) error {
 	if err != nil {
 		return err
 	}
+	delete(eng.keys, index-1)
 
 	// 3. For each breaking group, innermost first: its summary,
 	// built against the previous record's context, which is still
@@ -353,35 +391,21 @@ func (eng *engine) consume(index int) error {
 		// 4. Variables reset for the scopes that just ended,
 		// and every breaking group's new run begins:
 		// it is opening until a band of it is placed.
-		for level := len(eng.groups) - 1; level >= breakLevel; level-- {
-			if err := eng.ctx.reset(tmpl.ScopeGroup, eng.groups[level].Name); err != nil {
-				return err
-			}
+		if err := eng.restart(breakLevel, keys); err != nil {
+			return err
 		}
 		for level := breakLevel; level < len(eng.groups); level++ {
 			group := eng.groups[level]
-			eng.groupKey[level] = keys[level]
 			eng.groupOpen[level] = true
 			eng.groupOpening[level] = true
-			eng.ctx.groupCount[group.Name] = 0
-			eng.ctx.groupPageNumber[group.Name] = 1
+			eng.groupTailed[level] = false
 			eng.groupRuns[group.Name]++
 			eng.groupKeys[group.Name][keys[level].String()] = true
 		}
 		// 5. For each breaking group, outermost first:
 		// variables iterate for that scope, then its title.
 		for level := breakLevel; level < len(eng.groups); level++ {
-			group := eng.groups[level]
-			groupFold, err := eng.ctx.newFold(tmpl.ScopeGroup, group.Name)
-			if err != nil {
-				return err
-			}
-			if group.Title == nil {
-				// No title carries the fold, so the run's first band does.
-				eng.groupFold[level] = groupFold
-				continue
-			}
-			if err := eng.placeGroupTitle(group, level, index, groupFold); err != nil {
+			if err := eng.openGroup(level, index); err != nil {
 				return err
 			}
 		}
@@ -410,37 +434,41 @@ func (eng *engine) consume(index int) error {
 	return nil
 }
 
-// breaks evaluates every group's key for a record, outermost first,
-// and finds the outermost group the record breaks, or -1 for none.
-//
-// The keys are taken against the record, as THIS and ITEM_NUMBER would
-// read it once it entered the loop, and nothing else is changed.
-func (eng *engine) breaks(index int) ([]starlark.Value, int, error) {
-	record, item := eng.ctx.record, eng.ctx.itemNumber
-	eng.ctx.record, eng.ctx.itemNumber = eng.records[index], index+1
-	defer func() { eng.ctx.record, eng.ctx.itemNumber = record, item }()
-
-	breakLevel := -1
-	keys := make([]starlark.Value, len(eng.groups))
-	for level, group := range eng.groups {
-		value, err := eng.ctx.eval(group.Expr)
-		if err != nil {
-			return nil, -1, fmt.Errorf("group %q: %w", group.Name, err)
-		}
-		keys[level] = value
-		if breakLevel >= 0 {
-			continue
-		}
-		if !eng.groupOpen[level] {
-			breakLevel = level
-			continue
-		}
-		same, err := expr.Equal(eng.groupKey[level], value)
-		if err != nil || !same {
-			breakLevel = level
+// restart resets the variables of the groups from a level in, innermost first,
+// and begins a new run of each with its key and its counters.
+func (eng *engine) restart(level int, keys []starlark.Value) error {
+	for depth := len(eng.groups) - 1; depth >= level; depth-- {
+		name := eng.groups[depth].Name
+		if err := eng.ctx.reset(tmpl.ScopeGroup, name); err != nil {
+			return err
 		}
 	}
-	return keys, breakLevel, nil
+	for depth := level; depth < len(eng.groups); depth++ {
+		name := eng.groups[depth].Name
+		eng.groupKey[depth] = keys[depth]
+		eng.ctx.groupCount[name] = 0
+		eng.ctx.groupPageNumber[name] = 1
+	}
+	return nil
+}
+
+// breaks evaluates every group's key for a record, outermost first,
+// and finds the outermost group the record breaks, or -1 for none.
+func (eng *engine) breaks(index int) ([]starlark.Value, int, error) {
+	keys, err := eng.keysOf(index)
+	if err != nil {
+		return nil, -1, err
+	}
+	for level, key := range keys {
+		if !eng.groupOpen[level] {
+			return keys, level, nil
+		}
+		same, err := expr.Equal(eng.groupKey[level], key)
+		if err != nil || !same {
+			return keys, level, nil
+		}
+	}
+	return keys, -1, nil
 }
 
 // detailSection is the innermost detail band.
@@ -463,9 +491,7 @@ func (eng *engine) closeGroups(level int) error {
 			continue
 		}
 		if group.Summary != nil {
-			err := eng.place(group.Summary,
-				eng.frames.frameOf[group.Summary], eng.frames.scopesOf[group.Summary])
-			if err != nil {
+			if err := eng.place(group.Summary); err != nil {
 				return err
 			}
 		}
@@ -488,136 +514,110 @@ func (eng *engine) placeReportTitle(sec *tmpl.Section) error {
 	fr := eng.frames.frameOf[sec]
 	// A swapheader title was already placed when the page opened, and a
 	// subreport on one is refused at load, so there is nothing to decide.
+	prints := eng.swapPrinted
 	if !sec.SwapHeader {
-		prints, err := eng.bandPrints(sec, fr)
-		if err != nil {
+		var err error
+		if prints, err = eng.bandPrints(sec, fr); err != nil {
 			return err
 		}
-		if err := eng.runSubreports(sec, true, prints); err != nil {
-			return err
-		}
-		if err := eng.placeMeasured(sec, fr, eng.frames.scopesOf[sec], nil, &prints); err != nil {
-			return err
-		}
-		if err := eng.runSubreports(sec, false, prints); err != nil {
+		if err := eng.placeAround(sec, fr, prints); err != nil {
 			return err
 		}
 	}
-	kind, want, err := eng.selectEject(sec, fr)
-	if err != nil {
-		return err
+	if !prints {
+		return nil
 	}
-	if want {
-		return eng.forcedEject(fr, kind)
-	}
-	return nil
+	return eng.ejects(sec, fr)
 }
 
 // placeSummary places the report summary.
 //
 // The summary may sit below the last page footer.
 func (eng *engine) placeSummary(sec *tmpl.Section) error {
-	fr := eng.frames.frameOf[sec]
 	if sec.SwapFooter {
-		// No subreport hooks here: a swapfooter band is placed outside the
-		// frame's own fill, and validation refuses a subreport on one.
-		// The summary goes into the page frame's reserved bottom band,
-		// and that page's footer is placed immediately above it.
-		// The last page's content space is that much shorter,
-		// and if what remains is already filled a page eject happens first.
-		prints, err := eng.bandPrints(sec, fr)
-		if err != nil {
-			return err
-		}
-		measured, err := eng.measureDecided(sec,
-			eng.frames.scopesOf[sec], fr, fr.available(), &prints)
-		if err != nil {
-			return err
-		}
-		if !measured.printed {
-			return nil
-		}
-		if !geom.Fits(measured.height, geom.Round(fr.outerBottom-fr.fillY-fr.footerHeight)) {
-			if err := eng.forcedEject(fr, tmpl.EjectPage); err != nil {
-				return err
-			}
-			// The same answer after the eject: one placement, one printwhen.
-			measured, err = eng.measureDecided(sec,
-				eng.frames.scopesOf[sec], fr, fr.available(), &prints)
-			if err != nil {
-				return err
-			}
-		}
-		// Placing it lowers the frame's bottom, so the footer lands above it.
-		fr.outerBottom = geom.Round(fr.outerBottom - measured.height)
-		fr.bottom = geom.Round(fr.outerBottom - fr.footerHeight)
-		eng.commit(measured, fr, geom.Round(fr.outerBottom))
-		eng.drew(measured)
-		return nil
+		return eng.placeSwappedSummary(sec)
 	}
-	return eng.place(sec, fr, eng.frames.scopesOf[sec])
+	return eng.place(sec)
 }
 
-// placeGroupTitle applies the keep-together mechanisms, then places the title.
+// placeSwappedSummary places a swapfooter summary.
+//
+// The summary goes into the page frame's reserved bottom band,
+// and that page's footer and every column footer are placed
+// immediately above it. So it needs room above all of them,
+// and a page eject happens first where there is not enough.
+//
+// A summary that fits no page is an overflow. Where that is allowed,
+// it is placed as a summary that is not swapped would be. Its page eject
+// is the one carry that a band that fits nowhere gets, so it is not made
+// from a page that an eject has begun and that has nothing on it.
+// See doc/layout.md#swapheader-and-swapfooter.
+//
+// No subreport hooks here: a swapfooter band is placed outside
+// the frame's own fill, and validation refuses a subreport on one.
+func (eng *engine) placeSwappedSummary(sec *tmpl.Section) error {
+	fr := eng.frames.frameOf[sec]
+	prints, err := eng.bandPrints(sec, fr)
+	if err != nil || !prints {
+		return err
+	}
+	if err := eng.ejects(sec, fr); err != nil {
+		return err
+	}
+	measured, err := eng.measurePrinting(sec)
+	if err != nil {
+		return err
+	}
+	fits := func() bool {
+		return geom.Fits(measured.height, geom.Round(fr.contentEnd()-fr.fillY))
+	}
+	if !fits() && eng.owner().sheet.carries {
+		if err := eng.eject(fr, tmpl.EjectPage, toFit); err != nil {
+			return err
+		}
+		if measured, err = eng.measurePrinting(sec); err != nil {
+			return err
+		}
+	}
+	if !fits() {
+		room := geom.Round(fr.contentEnd() - fr.start + fr.lead)
+		if err := eng.tooTall(measured, room); err != nil {
+			return err
+		}
+		eng.commit(measured, fr, fr.fillY)
+		eng.placed(measured)
+		return nil
+	}
+	// Placing it moves the frame's bottom up, and the bottom of each frame
+	// inside it, so that every footer lands above it.
+	fr.outerBottom = geom.Round(fr.outerBottom - measured.height)
+	fr.bottom = geom.Round(fr.outerBottom - fr.footerHeight)
+	fr.settleBottoms()
+	eng.commit(measured, fr, fr.outerBottom)
+	eng.drew(measured)
+	return nil
+}
+
+// openGroup opens one group: its variables iterate, and its title is placed
+// after the rules that keep content together have had their say.
 //
 // The title carries its group's fold, which every eject before it
 // is placed rolls back, so the run counts on the page the title lands on.
-// A title that does not print hands the fold on to the first band
-// of the run. See doc/layout.md#rollback.
-func (eng *engine) placeGroupTitle(group *tmpl.Group, level, record int, groupFold *fold) error {
-	fr := eng.frames.frameOf[group.Title]
-	scopes := eng.frames.scopesOf[group.Title]
-
-	// Each mechanism that applies contributes the height it wants available;
-	// the largest is compared against the space remaining,
-	// and at most one eject results.
-	want := 0.0
-	kind := tmpl.EjectColumn
-
+// Where no title prints, the first band of the run carries the fold.
+// See doc/layout.md#rollback.
+func (eng *engine) openGroup(level, index int) error {
+	group := eng.groups[level]
+	groupFold, err := eng.ctx.newFold(tmpl.ScopeGroup, group.Name)
+	if err != nil {
+		return err
+	}
+	fr := eng.frames.groupFrame[group]
 	prints, err := eng.bandPrints(group.Title, fr)
 	if err != nil {
 		return err
 	}
-	measured, err := eng.measureDecided(group.Title, scopes, fr, fr.available(), &prints)
-	if err != nil {
+	if err := eng.keepTogether(level, index, fr, prints, groupFold); err != nil {
 		return err
-	}
-	if measured.printed {
-		want = measured.height
-	}
-
-	if group.KeepTogether || group.MinRows > 0 {
-		extent, err := eng.lookahead(group, level, record, fr, measured.height)
-		if err != nil {
-			return err
-		}
-		if extent > want {
-			want = extent
-		}
-	}
-
-	ejectKind, ejects, err := eng.selectEject(group.Title, fr)
-	if err != nil {
-		return err
-	}
-	if ejects {
-		// A selected eject node's type decides the kind,
-		// whichever contributor demanded the most space:
-		// escalating costs nothing, and deciding the kind
-		// from which contributor happened to be largest
-		// would make the kind of break depend on the data.
-		if ejectKind == tmpl.EjectPage {
-			kind = tmpl.EjectPage
-		}
-		if err := eng.forcedEject(fr, kind, groupFold); err != nil {
-			return err
-		}
-	} else if want > 0 && !geom.Fits(want, fr.available()) && geom.Fits(want, fr.emptyHeight()) {
-		// Keeping the group together decided this column, and it decided it
-		// from what follows the title rather than from the title's own height.
-		if err := eng.forcedEject(fr, kind, groupFold); err != nil {
-			return err
-		}
 	}
 	if !prints {
 		eng.groupFold[level] = groupFold
@@ -628,16 +628,31 @@ func (eng *engine) placeGroupTitle(group *tmpl.Group, level, record int, groupFo
 	eng.beginning = level + 1
 	defer func() { eng.beginning = 0 }()
 
-	// The eject decision has been made here, so the band goes straight
-	// to placement rather than having its eject nodes tested a second time.
-	if err := eng.runBefore(group.Title, prints, groupFold); err != nil {
+	// keepTogether has tested the title's eject nodes with its own rules,
+	// so that at most one eject results, and they are not tested again.
+	return eng.placeAround(group.Title, fr, prints, groupFold)
+}
+
+// placeAround places a band between the subreports it carries.
+//
+// A negative seq puts a subreport's bands in the frame ahead of the band,
+// which then follows them. The others go after the whole band, split or not:
+// a subreport goes outside the split, not between its fragments.
+//
+// folds are the band's own folds: see placeMeasured.
+func (eng *engine) placeAround(
+	sec *tmpl.Section, fr *frame, prints bool, folds ...*fold,
+) error {
+	if !prints {
+		return nil
+	}
+	if err := eng.runBefore(sec, prints, folds...); err != nil {
 		return err
 	}
-	err = eng.placeMeasured(group.Title, fr, scopes, nil, &prints, groupFold)
-	if err != nil {
+	if err := eng.placeMeasured(sec, fr, folds...); err != nil {
 		return err
 	}
-	return eng.runSubreports(group.Title, false, prints)
+	return eng.runSubreports(sec, false, prints)
 }
 
 // runBefore runs the negative-seq subreports of a band whose folds
@@ -647,97 +662,9 @@ func (eng *engine) placeGroupTitle(group *tmpl.Group, level, record int, groupFo
 func (eng *engine) runBefore(sec *tmpl.Section, prints bool, folds ...*fold) error {
 	eng.unplaced = folds
 	defer func() { eng.unplaced = nil }()
+	// An eject since the printwhen was answered has moved the band.
+	eng.stand(eng.frames.frameOf[sec])
 	return eng.runSubreports(sec, true, prints)
-}
-
-// lookahead measures a group's extent, or its title plus minrows detail rows.
-//
-// Accumulation stops at an empty frame's height,
-// which bounds the cost regardless of group size.
-func (eng *engine) lookahead(
-	group *tmpl.Group,
-	level, record int,
-	fr *frame,
-	titleHeight float64,
-) (float64, error) {
-	cap := fr.emptyHeight()
-	detail := eng.detailSection()
-	if detail == nil {
-		return 0, nil
-	}
-	detailFrame := eng.frames.frameOf[detail]
-	detailScopes := eng.frames.scopesOf[detail]
-
-	// The lookahead runs the record loop's evaluation without emitting, so
-	// every mutable piece of context is saved and put back.
-	savedRecord, savedItem := eng.ctx.record, eng.ctx.itemNumber
-	savedVars := eng.ctx.snapshotVars()
-	savedCounts := map[string]int{}
-	for name, count := range eng.ctx.groupCount {
-		savedCounts[name] = count
-	}
-	savedReport, savedPage, savedColumn := eng.ctx.reportCount, eng.ctx.pageCount, eng.ctx.columnCount
-	defer func() {
-		eng.ctx.record, eng.ctx.itemNumber = savedRecord, savedItem
-		eng.ctx.restoreVars(savedVars)
-		for name, count := range savedCounts {
-			eng.ctx.groupCount[name] = count
-		}
-		eng.ctx.reportCount, eng.ctx.pageCount, eng.ctx.columnCount =
-			savedReport, savedPage, savedColumn
-	}()
-
-	total := titleHeight
-	rows := 0
-	for index := record; index < len(eng.records); index++ {
-		eng.ctx.record = eng.records[index]
-		eng.ctx.itemNumber = index + 1
-		if index > record {
-			key, err := eng.ctx.eval(group.Expr)
-			if err != nil {
-				return 0, err
-			}
-			same, err := expr.Equal(eng.groupKey[level], key)
-			if err != nil || !same {
-				break
-			}
-		}
-		if err := eng.ctx.enter(tmpl.ScopeItem); err != nil {
-			return 0, err
-		}
-		if err := eng.ctx.enter(tmpl.ScopeDetail); err != nil {
-			return 0, err
-		}
-		measured, err := eng.measureSection(detail, detailScopes, detailFrame, cap)
-		if err != nil {
-			return 0, err
-		}
-		if !measured.printed {
-			// Rows means printed rows: a record whose detail is suppressed
-			// occupies no space, so the lookahead skips it and counts on.
-			continue
-		}
-		total = geom.Round(total + measured.height)
-		rows++
-		if total > cap {
-			return cap, nil
-		}
-		if !group.KeepTogether && rows >= group.MinRows {
-			return total, nil
-		}
-	}
-	if group.KeepTogether && group.Summary != nil {
-		measured, err := eng.measureSection(group.Summary,
-			eng.frames.scopesOf[group.Summary], eng.frames.frameOf[group.Summary], cap)
-		if err != nil {
-			return 0, err
-		}
-		total = geom.Round(total + measured.height)
-	}
-	if total > cap {
-		return cap, nil
-	}
-	return total, nil
 }
 
 // placeDetail iterates detail-scoped variables and places the band,
@@ -745,20 +672,26 @@ func (eng *engine) lookahead(
 //
 // itemFold is the record's item-scoped fold, which an eject before the band
 // is placed rolls back with the band's own: see doc/layout.md#rollback.
-func (eng *engine) placeDetail(sec *tmpl.Section, record int, itemFold *fold) error {
+func (eng *engine) placeDetail(
+	sec *tmpl.Section, index int, itemFold *fold,
+) error {
 	fr := eng.frames.frameOf[sec]
-	scopes := eng.frames.scopesOf[sec]
-
-	// Ejects are evaluated at the beginning of the section,
-	// before the band's variables fold.
-	kind, ejects, err := eng.selectEject(sec, fr)
-	if err != nil {
+	prints, err := eng.detailPrints(sec, fr)
+	if err != nil || !prints {
+		// A band suppressed by printwhen does not fold or reset
+		// detail-scoped variables, but does advance ITEM_NUMBER.
 		return err
 	}
-	if ejects {
-		if err := eng.forcedEject(fr, kind, itemFold); err != nil {
-			return err
-		}
+
+	// Ejects are evaluated at the beginning of the section,
+	// before the band's variables fold. The band's own nodes come first:
+	// one that ejects leaves the column empty, and the rule for the tail
+	// then ejects no second time from a column with nothing in it.
+	if err := eng.ejects(sec, fr, itemFold); err != nil {
+		return err
+	}
+	if err := eng.keepTail(index, fr, itemFold); err != nil {
+		return err
 	}
 
 	// Step 6 iterates variables before placing because
@@ -767,60 +700,24 @@ func (eng *engine) placeDetail(sec *tmpl.Section, record int, itemFold *fold) er
 	if err != nil {
 		return err
 	}
+	return eng.placeAround(sec, fr, prints, itemFold, detailFold)
+}
 
-	// The band's printwhen, answered here and used for the band and for both
-	// sides of it. A negative seq puts the subreport's bands in the frame ahead
-	// of this one, which then follows them; it runs after the fold, so both
-	// sides of the band read the same variables.
-	prints, err := eng.bandPrints(sec, fr)
+// detailPrints answers the detail band's printwhen.
+//
+// The condition reads the detail-scoped variables with the record's fold
+// applied. The fold is taken back once it has answered, since the eject nodes
+// are tested before the band's variables fold.
+func (eng *engine) detailPrints(sec *tmpl.Section, fr *frame) (bool, error) {
+	if sec == nil || sec.PrintWhen == nil {
+		return sec != nil, nil
+	}
+	detailFold, err := eng.ctx.newFold(tmpl.ScopeDetail, "")
 	if err != nil {
-		return err
+		return false, err
 	}
-	if err := eng.runBefore(sec, prints, itemFold, detailFold); err != nil {
-		return err
-	}
-
-	measured, merr := eng.measureDecided(sec, scopes, fr, fr.available(), &prints)
-	if merr != nil {
-		return merr
-	}
-	if !measured.printed {
-		// A band suppressed by printwhen does not fold or reset
-		// detail-scoped variables, but does advance ITEM_NUMBER.
-		detailFold.undo()
-		return nil
-	}
-
-	if geom.Fits(measured.height, fr.available()) {
-		eng.commit(measured, fr, fr.fillY)
-		eng.placed(measured)
-		eng.afterDetail()
-		return eng.runSubreports(sec, false, prints)
-	}
-
-	// The band splits where it can, and the fold stands:
-	// part of the row is committed here.
-	if sec.Split {
-		if _, ok := legalSplit(measured, sec, fr.available()); ok {
-			if err := eng.placeMeasured(sec, fr, scopes, measured, &prints); err != nil {
-				return err
-			}
-			return eng.runSubreports(sec, false, prints)
-		}
-	}
-
-	// Otherwise the fold is rolled back before the eject and reapplied after,
-	// so no value is counted twice.
-	if _, err := eng.eject(fr, tmpl.EjectColumn, itemFold, detailFold); err != nil {
-		return err
-	}
-	err = eng.placeMeasured(sec, fr, scopes, nil, &prints, itemFold, detailFold)
-	if err != nil {
-		return err
-	}
-	// After the whole band, split or not: a subreport goes outside the split,
-	// not between its fragments.
-	return eng.runSubreports(sec, false, prints)
+	defer detailFold.undo()
+	return eng.bandPrints(sec, fr)
 }
 
 func (eng *engine) afterDetail() {
@@ -833,171 +730,229 @@ func (eng *engine) afterDetail() {
 }
 
 // place measures a band and puts it where it fits.
-func (eng *engine) place(sec *tmpl.Section, fr *frame, scopes styleScopes) error {
-	kind, ejects, err := eng.selectEject(sec, fr)
-	if err != nil {
-		return err
-	}
-	if ejects {
-		if err := eng.forcedEject(fr, kind); err != nil {
-			return err
-		}
-	}
+//
+// A band that does not print tests none of its eject nodes:
+// see doc/layout.md#eject-nodes.
+func (eng *engine) place(sec *tmpl.Section) error {
+	fr := eng.frames.frameOf[sec]
 	prints, err := eng.bandPrints(sec, fr)
-	if err != nil {
+	if err != nil || !prints {
 		return err
 	}
-	if err := eng.runSubreports(sec, true, prints); err != nil {
+	if err := eng.ejects(sec, fr); err != nil {
 		return err
 	}
-	if err := eng.placeMeasured(sec, fr, scopes, nil, &prints); err != nil {
-		return err
-	}
-	return eng.runSubreports(sec, false, prints)
+	return eng.placeAround(sec, fr, prints)
 }
 
-// placeMeasured runs the four branches of doc/layout.md#placing-a-band.
+// measurePrinting measures a band that prints, where its frame is filled now.
+func (eng *engine) measurePrinting(sec *tmpl.Section) (*measurement, error) {
+	fr, prints := eng.frames.frameOf[sec], true
+	return eng.measureDecided(
+		sec, eng.frames.scopesOf[sec], fr, fr.available(), &prints)
+}
+
+// placeMeasured places a band that prints, by the branches of
+// doc/layout.md#placing-a-band. Each is tried against the frame as it stands.
+//
+// The printwhen is not asked again on a retry: an eject between them moves
+// the frame, and a band cannot appear or vanish part way through being placed.
 //
 // folds are the band's own folds, which an eject before any of it is placed
 // rolls back. Once the head of a split band is placed, the fold belongs
 // to that page, and nothing is rolled back after.
 func (eng *engine) placeMeasured(
-	sec *tmpl.Section,
-	fr *frame,
-	scopes styleScopes,
-	carried *measurement,
-	prints *bool,
-	folds ...*fold,
+	sec *tmpl.Section, fr *frame, folds ...*fold,
 ) error {
-	for attempt := 0; ; attempt++ {
-		measured := carried
-		if measured == nil {
-			var err error
-			// The same printwhen answer on every retry: an eject between them
-			// moves the frame, and a band cannot appear or vanish part way
-			// through being placed.
-			measured, err = eng.measureDecided(sec, scopes, fr, fr.available(), prints)
-			if err != nil {
-				return err
-			}
-		}
-		if !measured.printed {
-			return nil
-		}
-		available := fr.available()
-
-		if geom.Fits(measured.height, available) {
-			eng.commit(measured, fr, fr.fillY)
-			eng.placed(measured)
-			if sec.Kind == tmpl.BandDetail {
-				eng.afterDetail()
-			}
-			return nil
-		}
-
-		if sec.Split {
-			if cut, ok := legalSplit(measured, sec, available); ok {
-				head, tail := splitAt(measured, cut)
-				// The two halves of a split band belong at a column edge,
-				// and moving either would put the cut somewhere else.
-				fr.blockBalance()
-				eng.commit(head, fr, fr.fillY)
-				eng.placed(head)
-				folds = nil
-				if _, err := eng.eject(fr, tmpl.EjectColumn); err != nil {
-					return err
-				}
-				carried = tail
-				continue
-			}
-		}
-
-		if geom.Fits(measured.height, fr.emptyHeight()) {
-			if _, err := eng.eject(fr, tmpl.EjectColumn, folds...); err != nil {
-				return err
-			}
-			carried = nil
-			continue
-		}
-
-		// Taller than an empty frame: every split preference is given up.
-		if sec.Split {
-			if cut, ok := lastCutPoint(measured, available); ok {
-				head, tail := splitAt(measured, cut)
-				fr.blockBalance()
-				eng.commit(head, fr, fr.fillY)
-				eng.placed(head)
-				folds = nil
-				if _, err := eng.eject(fr, tmpl.EjectColumn); err != nil {
-					return err
-				}
-				carried = tail
-				continue
-			}
-		}
-
-		node := sec.Node.Path()
-		msg := fmt.Sprintf(
-			"the band measures %g pt and the largest frame offers %g pt, and it cannot be cut",
-			measured.height, fr.emptyHeight())
-		if err := eng.overflow(node, msg); err != nil {
+	measured, err := eng.measurePrinting(sec)
+	if err != nil {
+		return err
+	}
+	whole := true
+	// move ejects, and measures a band that is still whole where it lands.
+	move := func(kind tmpl.EjectType) error {
+		if err := eng.eject(fr, kind, toFit, folds...); err != nil {
 			return err
 		}
-		eng.commit(measured, fr, fr.fillY)
-		eng.placed(measured)
-		if sec.Kind == tmpl.BandDetail {
-			eng.afterDetail()
+		if whole {
+			measured, err = eng.measurePrinting(sec)
 		}
-		return nil
+		return err
 	}
-}
+	// split commits the head above the cut, and goes on with the tail.
+	split := func(cut float64) error {
+		head, tail := splitAt(measured, cut)
+		// The two halves of a split band belong at a column edge,
+		// and moving either would put the cut somewhere else.
+		fr.blockBalance()
+		eng.commit(head, fr, fr.fillY)
+		eng.placed(head)
+		measured, whole, folds = tail, false, nil
+		return move(tmpl.EjectColumn)
+	}
 
-// selectEject applies the eject nodes of a band.
-//
-// The first node whose when is true is selected and the search stops there,
-// whether or not it ejects. The selected node ejects unconditionally
-// without a require, and otherwise only when less than require remains.
-func (eng *engine) selectEject(sec *tmpl.Section, fr *frame) (tmpl.EjectType, bool, error) {
-	for _, ej := range sec.Ejects {
-		ok, err := eng.ctx.truth(ej.When)
-		if err != nil {
-			return 0, false, err
+	for !geom.Fits(measured.height, fr.available()) {
+		if sec.Split {
+			if cut, ok := legalSplit(measured, sec, fr.available()); ok {
+				if err := split(cut); err != nil {
+					return err
+				}
+				continue
+			}
 		}
-		if !ok {
+		if geom.Fits(measured.height, fr.emptyHeight()) {
+			if err := move(tmpl.EjectColumn); err != nil {
+				return err
+			}
 			continue
 		}
-		if !ej.Require.Set {
-			return ej.Type, true, nil
+		// Taller than an empty frame: every split preference is given up.
+		if sec.Split {
+			if cut, ok := lastCutPoint(measured, fr.available()); ok {
+				if err := split(cut); err != nil {
+					return err
+				}
+				continue
+			}
 		}
-		return ej.Type, fr.available() < ej.Require.Value, nil
+		// A later page may offer more, where its headers take less.
+		// No other column of this page does.
+		if eng.owner().sheet.carries {
+			if err := move(tmpl.EjectPage); err != nil {
+				return err
+			}
+			continue
+		}
+		if err := eng.tooTall(measured, fr.emptyHeight()); err != nil {
+			return err
+		}
+		for !fr.empty() {
+			if err := move(tmpl.EjectColumn); err != nil {
+				return err
+			}
+		}
+		break
 	}
-	return tmpl.EjectPage, false, nil
+	eng.commit(measured, fr, fr.fillY)
+	eng.placed(measured)
+	if sec.Kind == tmpl.BandDetail {
+		eng.afterDetail()
+	}
+	return nil
 }
 
-// eject ends the current page or column and starts the next,
-// and reports which of the two it turned out to be.
+// tooTall reports a band that fits no frame and cannot be cut into one.
+//
+// room is the most that any frame offers it. See doc/layout.md#errors.
+func (eng *engine) tooTall(measured *measurement, room float64) error {
+	return eng.overflow(measured.section.Node.Path(), fmt.Sprintf(
+		"the band measures %g pt and the largest frame offers %g pt, and it cannot be cut",
+		measured.height, room))
+}
+
+// stand sets VERTICAL_POSITION and VERTICAL_SPACE to where a frame is filled.
+func (eng *engine) stand(fr *frame) {
+	eng.ctx.verticalPosition = geom.Round(fr.fillY - fr.top)
+	eng.ctx.verticalSpace = geom.Round(fr.available())
+}
+
+// selectEject returns the eject node that a band selects, or nil for none.
+//
+// The first node whose when is true is selected and the search stops there,
+// whether or not it ejects.
+func (eng *engine) selectEject(
+	sec *tmpl.Section, fr *frame,
+) (*tmpl.Eject, error) {
+	if len(sec.Ejects) == 0 {
+		return nil, nil
+	}
+	eng.stand(fr)
+	for _, node := range sec.Ejects {
+		ok, err := eng.ctx.truth(node.When)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			return node, nil
+		}
+	}
+	return nil, nil
+}
+
+// ejects tests the eject nodes of a band that prints, and ejects where
+// the selected one says.
+//
+// The selected node ejects unconditionally without a require. With one,
+// it ejects only where less than that remains, and not from an empty column,
+// to which no eject could give more room.
+func (eng *engine) ejects(sec *tmpl.Section, fr *frame, folds ...*fold) error {
+	node, err := eng.selectEject(sec, fr)
+	if err != nil || node == nil {
+		return err
+	}
+	if !node.Require.Set {
+		return eng.eject(fr, node.Type, asTold, folds...)
+	}
+	if fr.empty() || geom.Fits(node.Require.Value, fr.available()) {
+		return nil
+	}
+	return eng.eject(fr, node.Type, toKeep, folds...)
+}
+
+// purpose is what an eject is for.
+type purpose int
+
+const (
+	// toFit ejects for a band that does not fit what its column has left.
+	toFit purpose = iota
+	// toKeep ejects for a rule that keeps content together,
+	// an eject node with a require among them.
+	toKeep
+	// asTold ejects for an eject node with no require.
+	// It is an instruction, and the others look for room.
+	asTold
+)
+
+// eject ends the current page or column and starts the next.
 //
 // folds are the folds of the band that causes it, which are rolled back
 // around it with every other fold of a band not placed yet: see rolled.
-func (eng *engine) eject(from *frame, kind tmpl.EjectType, folds ...*fold) (tmpl.EjectType, error) {
+//
+// Where the template asked for the eject, rather than a band that ran
+// out of room, and the band stays on this page, the fragment it lands in
+// is not balanced: packing by height would put the band back in the column
+// the eject moved it out of. A page eject starts a fragment that nothing
+// has decided yet, so it leaves that one alone.
+func (eng *engine) eject(
+	from *frame, kind tmpl.EjectType, why purpose, folds ...*fold,
+) error {
 	rolled := eng.rolled(folds)
 	for index := len(rolled) - 1; index >= 0; index-- {
 		rolled[index].undo()
 	}
-	done, err := eng.advance(from, kind)
+	done, err := eng.advance(from, kind, why != asTold)
 	if err != nil {
-		return done, err
+		return err
 	}
 	for _, one := range rolled {
 		if err := one.redo(); err != nil {
-			return done, err
+			return err
 		}
 	}
-	return done, nil
+	if done == tmpl.EjectColumn && why != toFit {
+		from.blockBalance()
+	}
+	return nil
 }
 
-// advance is an eject with nothing rolled back.
-func (eng *engine) advance(from *frame, kind tmpl.EjectType) (tmpl.EjectType, error) {
+// advance is an eject with nothing rolled back,
+// and reports which kind it turned out to be.
+//
+// room says whether the eject looks for room. One that does passes over a frame
+// whose next column begins no higher than this column is filled.
+func (eng *engine) advance(
+	from *frame, kind tmpl.EjectType, room bool,
+) (tmpl.EjectType, error) {
 	owner := eng.owner()
 
 	// Which frames participate: for a column eject, the frame and
@@ -1007,7 +962,7 @@ func (eng *engine) advance(from *frame, kind tmpl.EjectType) (tmpl.EjectType, er
 	if kind == tmpl.EjectColumn {
 		found := false
 		for fr := from; fr != nil; fr = fr.parent {
-			if fr.hasUnusedColumn() {
+			if fr.hasUnusedColumn() && (!room || from.fillY > from.start) {
 				target, found = fr, true
 				break
 			}
@@ -1032,22 +987,6 @@ func (eng *engine) advance(from *frame, kind tmpl.EjectType) (tmpl.EjectType, er
 	// The page after a page the host resumed on and left out
 	// is the page the host resumes on in turn.
 	return kind, eng.beginPage(dropped)
-}
-
-// forcedEject ejects because the template asked for it rather than because
-// a band ran out of room, and refuses to balance the fragment the band
-// lands in when that is still this page: packing by height would put the band
-// back in the column the eject moved it out of. A page eject starts a fragment
-// that nothing has decided yet, so it leaves that one alone.
-func (eng *engine) forcedEject(from *frame, kind tmpl.EjectType, folds ...*fold) error {
-	done, err := eng.eject(from, kind, folds...)
-	if err != nil {
-		return err
-	}
-	if done == tmpl.EjectColumn {
-		from.blockBalance()
-	}
-	return nil
 }
 
 // endPage is the closing half of a break: footers, then the deferrals

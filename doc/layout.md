@@ -1361,7 +1361,9 @@ which no more than `mintailrows` printed rows remain in the group, so a group
 shorter than `mintailrows` is tested at its first row, and each opening of a
 group is tested once. What is measured runs from that row through the group's
 summary, nested summaries included, and is capped at an empty frame like the
-rest.
+rest. The detail's own [`eject` nodes](#eject-nodes) are tested first. A row
+that one of them moves starts an empty column, so the two together make one
+eject, and leave no blank page between them.
 
 The default for both is 1, which is not a no-op: a title is never left at
 the bottom of a frame without a row after it, and a summary never starts

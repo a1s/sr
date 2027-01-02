@@ -4,7 +4,6 @@ import (
 	"fmt"
 
 	"github.com/a1s/sr/internal/data"
-	"github.com/a1s/sr/internal/geom"
 	"github.com/a1s/sr/internal/tmpl"
 	"go.starlark.net/starlark"
 )
@@ -33,8 +32,7 @@ func (eng *engine) bandPrints(sec *tmpl.Section, fr *frame) (bool, error) {
 	if sec == nil {
 		return false, nil
 	}
-	eng.ctx.verticalPosition = geom.Round(fr.fillY - fr.top)
-	eng.ctx.verticalSpace = geom.Round(fr.available())
+	eng.stand(fr)
 	return eng.ctx.truth(sec.PrintWhen)
 }
 

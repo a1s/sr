@@ -425,12 +425,13 @@ func TestOrphansAndWidows(test *testing.T) {
   font "body" file="Go-Regular.ttf" size=8
   layout width=200 height=90 leftmargin=10 rightmargin=10 topmargin=20 bottommargin=20 {
     style font="body" color="black"
+    title height=20 { rectangle left=0 top=0 width=1 height=1 }
     detail split=#true orphans=%d widows=%d {
       field expr="n" stretch=#true left=0 width=60
     }
   }
 }`, orphans, widows)
-		long := strings.TrimSpace(strings.Repeat("alpha beta gamma delta ", 3))
+		long := strings.TrimSpace(strings.Repeat("alpha beta gamma delta ", 2))
 		return buildString(test, src, []map[string]any{{"n": long}})
 	}
 
@@ -444,8 +445,9 @@ func TestOrphansAndWidows(test *testing.T) {
 		test.Fatal("no lines in the head")
 	}
 
-	// Raising orphans past what the first frame can hold makes every internal
-	// cut illegal, so the band ejects whole.
+	// Raising orphans past what is left of the first frame
+	// makes every internal cut illegal, and the band fits an empty frame,
+	// so it ejects whole.
 	strict := build(9, 1)
 	if count := len(texts(strict.Pages[0])); count != 0 {
 		test.Errorf("page 1 has %d marks; with orphans=9 no cut is legal and the band moves whole", count)

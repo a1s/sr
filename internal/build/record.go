@@ -124,6 +124,7 @@ func (eng *engine) begun(levels int) {
 // too, so every engine printing on the page begins what its band begins.
 func (eng *engine) placed(measured *measurement) {
 	eng.drew(measured)
+	eng.owner().sheet.carries = true
 	for _, part := range eng.chain() {
 		part.begun(part.beginning)
 	}
@@ -168,6 +169,10 @@ type pageState struct {
 	page *printout.Page
 	// drawn is whether a band placed on the page has drawn anything.
 	drawn bool
+	// carries is whether a band that fits nowhere on the page
+	// is carried to the next one: a band has been placed on this page,
+	// or it is the first. See doc/layout.md#placing-a-band.
+	carries bool
 	// resumed is whether a host resumed on the page after a subreport
 	// with pages of its own.
 	resumed bool
