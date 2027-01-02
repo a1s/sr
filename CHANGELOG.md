@@ -83,6 +83,26 @@
   that are strings.
 - Skip the byte order marks at the start of the data and of its lines.
 - Say in the error when the data are UTF-16.
+- Keep the last `mintailrows` rows of a group on the page of its summary.
+- Apply `keeptogether` and `minrows` to a group that prints no title too.
+- Print the last summary of each group when groups are nested.
+- Cut a detail band that is too tall for a page at the position
+  where it starts.
+- Try a band that is too tall for its page on the next page,
+  where the header can be smaller.
+- Put a title or a summary that overflows at the top of an empty page
+  or column.
+- Measure the room for a band across columns below the column headers.
+- Do not eject for a `require` from an empty page or column.
+- Do not test the `eject` nodes of a band that `printwhen` suppresses.
+- In the `when` of an `eject` node, read `VERTICAL_POSITION`
+  and `VERTICAL_SPACE` at the position where the band starts.
+- Test the `eject` nodes of a `swapfooter` summary. Before, they had no effect.
+- Report a `swapheader` title or a `swapfooter` summary that is taller
+  than a page as an overflow.
+- Put the column footers above a `swapfooter` summary.
+- In the columns of an inline subreport, do not move a group or a band
+  to a column that has no more room than the column before it.
 - Update dependencies.
 
 ## [0.2.0] - 2026-11-08

@@ -2209,6 +2209,30 @@ The frame position the condition sees is the one before the band's negative-seq
 subreports ran. That is the only self-consistent choice -- the gate has to be
 answered before they run, because it decides whether they run at all.
 
+### A row's own `eject` comes before `mintailrows`
+
+Both can move the same row: a template that puts each record on a page
+of its own, in a group with a summary, has an `eject` node on the detail
+and the default `mintailrows` of 1. Tested in the other order, the rule
+for the tail moves the last row to a new page, and the node then ejects
+from that page, which is left blank.
+
+The node is an instruction and the rule is a wish for room, so the node
+goes first. The column it leaves the row in is empty, and no keep-together
+rule ejects from an empty column.
+
+### One band alone is not kept together
+
+`minrows` and `mintailrows` are 1 by default, so they run on every group,
+a group with no title and no summary among them. Measuring the one row
+all the same has a cost and no gain: a row that could split moves whole,
+and a row that starts a new column counts as moved by a keep-together rule,
+which leaves balanced columns unbalanced. So a `minrows` of 1 needs a title
+that prints, and `mintailrows` needs a summary that prints.
+
+A larger `minrows` still holds its rows together where no title prints,
+since the template has asked for that many.
+
 ### What the keep-together lookahead cannot see
 
 `keeptogether` and `minrows` measure ahead by laying the coming bands out into a

@@ -165,6 +165,14 @@ type engine struct {
 	// prints to carry it, so the first band of its run carries it instead:
 	// see doc/layout.md#rollback.
 	groupFold []*fold
+	// groupTailed is whether each group's run has been tested
+	// against its mintailrows, which happens once for each run.
+	groupTailed []bool
+
+	// fixedKeys is whether every group's key is a function of its record
+	// alone, so that keys may hold the ones already taken, by record.
+	fixedKeys bool
+	keys      map[int][]starlark.Value
 
 	// outgoing is what a footer reads of the record before the one that
 	// entered the loop, until a band of that one is placed, and nil after:
@@ -182,8 +190,10 @@ type engine struct {
 	// paginates. An inline subreport prints on its host's.
 	sheet pageState
 
-	// swapTitle is a title band that has to be placed above the page header.
-	swapTitle *tmpl.Section
+	// swapTitle is a title band that has to be placed above the page header,
+	// and swapPrinted is whether one printed there.
+	swapTitle   *tmpl.Section
+	swapPrinted bool
 }
 
 // Build applies a template to records and returns a printout.

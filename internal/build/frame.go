@@ -48,19 +48,70 @@ type frame struct {
 
 	// fillY is where the next band goes.
 	fillY float64
+
+	// start is where a band begins in an empty column of this frame
+	// on this page: its top, or lower where the headers of the columns
+	// inside it were drawn lower. Each column that the frame opens
+	// draws them again, and a band across them goes below.
+	start float64
+	// lead is how much lower the content of this frame begins on this page
+	// than on a later one: by the height of a swapped title on the first page,
+	// and, on the page that an inline subreport's columns are grafted on,
+	// by how far down the host's frame was filled.
+	lead float64
 }
 
-// emptyHeight is the most a band could ever get in this frame.
+// emptyHeight is the room that an empty column of this frame offers,
+// which is the most that a band could get.
 //
-// For a frame grafted part way down a host's, that is what it gets on the next
-// page rather than what is left of the page it started on -- otherwise a band
-// too tall for the remainder would be reported as too tall for any frame.
+// It is the room on the page being built, since a page's headers are measured
+// when it opens. Only what makes the lead is known not to come again,
+// so the height is taken as if it were not there.
+// See doc/layout.md#placing-a-band.
 func (fr *frame) emptyHeight() float64 {
-	top := fr.top
-	if fr.graftTop > 0 && fr.parent != nil {
-		top = geom.Round(fr.parent.top + (fr.top - fr.outerTop))
+	return geom.Round(fr.bottom - fr.start + fr.lead)
+}
+
+// empty reports whether the current column offers as much room
+// as an empty one, so that no eject could give a band more.
+//
+// No column with a lead is empty, since the next page offers more.
+// See doc/layout.md#extent-and-fill.
+func (fr *frame) empty() bool {
+	return fr.fillY <= geom.Round(fr.start-fr.lead)
+}
+
+// contentEnd is where the content of this frame ends where the footers
+// of the columns inside it are still to be drawn.
+//
+// Each frame reserves its footer inside its parent,
+// so the innermost bottom is the highest.
+func (fr *frame) contentEnd() float64 {
+	end := fr.bottom
+	for _, child := range fr.children {
+		end = min(end, child.contentEnd())
 	}
-	return geom.Round(fr.bottom - top)
+	return end
+}
+
+// settleBottoms puts the bottom of every frame inside this one back
+// against its parent's, where this one's has moved.
+func (fr *frame) settleBottoms() {
+	for _, child := range fr.children {
+		child.outerBottom = fr.bottom
+		child.bottom = geom.Round(child.outerBottom - child.footerHeight)
+		child.settleBottoms()
+	}
+}
+
+// inside reports whether this frame is somewhere inside another.
+func (fr *frame) inside(other *frame) bool {
+	for parent := fr.parent; parent != nil; parent = parent.parent {
+		if parent == other {
+			return true
+		}
+	}
+	return false
 }
 
 // available is the space remaining for a band.
@@ -134,6 +185,9 @@ type frameTree struct {
 	nonColumn *frame
 	frameOf   map[*tmpl.Section]*frame
 	scopesOf  map[*tmpl.Section]styleScopes
+	// groupFrame is the frame that a group's title and summary belong to,
+	// which a group has whether or not it has either band.
+	groupFrame map[*tmpl.Group]*frame
 	// graft is the host frame a grafted tree was built on, and grafted
 	// the number of children it already had. Together they say which frames
 	// the tree owns; both are zero for a tree with a page frame of its own.
@@ -176,8 +230,9 @@ func buildFrames(eng *engine, layout *tmpl.Layout) *frameTree {
 // what the host's page machinery opens and closes them in the context of.
 func buildFramesIn(eng *engine, layout *tmpl.Layout, root *frame) *frameTree {
 	tree := &frameTree{
-		frameOf:  map[*tmpl.Section]*frame{},
-		scopesOf: map[*tmpl.Section]styleScopes{},
+		frameOf:    map[*tmpl.Section]*frame{},
+		scopesOf:   map[*tmpl.Section]styleScopes{},
+		groupFrame: map[*tmpl.Group]*frame{},
 	}
 	layoutScopes := styleScopes{layout.Styles}
 
@@ -252,6 +307,7 @@ func buildFramesIn(eng *engine, layout *tmpl.Layout, root *frame) *frameTree {
 	groupScopes := layoutScopes
 	for group := layout.Body.Group; group != nil; group = group.Group {
 		groupScopes = append(styleScopes{group.Styles}, groupScopes...)
+		tree.groupFrame[group] = cur
 		if group.Title != nil {
 			tree.frameOf[group.Title] = cur
 			tree.scopesOf[group.Title] = append(

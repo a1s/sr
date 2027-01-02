@@ -374,7 +374,10 @@ No column of the frame gives a band more room. A column that begins at its
 floor is not empty, even with nothing placed in it: the next column on the
 page begins as low, but the next page begins at the top. Nor is a column
 below a [swapped title](#swapheader-and-swapfooter) on the first page,
- since the next page's content begins higher by the title's height.
+since the next page's content begins higher by the title's height.
+Nor is a column of an inline subreport on the page the subreport begins on,
+where the host was already filled: the next page's column begins
+[at the top of the host's frame](#pages).
 
 A band in a frame with columns inside it stops above their footers,
 at the innermost column's `bottom` rather than the frame's own.
@@ -1008,9 +1011,11 @@ the better outcome. Without that, branch 2 would win by being tried first.
 `frame.height(empty)` is the room an [empty](#extent-and-fill) column
 offers, from where it begins down to `bottom`: the most a band could get.
 It is taken on the page the band is tried on, since a page's headers are
-measured when it opens and a later page's may take more or less. The one
-difference known in advance is a swapped title, which only the first page
-has, and on that page the height is taken as if the title were not there.
+measured when it opens and a later page's may take more or less. Two
+differences are known in advance: a swapped title, which only the first page
+has, and what the host has placed above an inline subreport's columns, on
+the page they begin on. On such a page the height is taken as if neither
+were there, so a band that the next page holds whole is not cut on this one.
 
 Only the fifth branch moves a band whole out of an empty column. A band
 that fails the first branch there is taller than `frame.height(empty)`,
@@ -1340,6 +1345,12 @@ together, and what it asks for is then an empty frame: it starts at the top
 of an empty column, where it gets as much of itself onto one frame as any
 frame could hold.
 
+The space remaining is that of the frame the measured bands go to, and where
+they go to several, of the outermost. That is the title's own frame where
+the title prints. Where it does not, and the group has `columns` of its own,
+its rows need room in the current column, and how far down the other columns
+are filled does not matter to them.
+
 Lookahead is available because the data sequence is fully buffered.
 It measures what the record loop would place, folding variables and
 counting rows as the loop would, and then puts all of that back:
@@ -1361,11 +1372,20 @@ which no more than `mintailrows` printed rows remain in the group, so a group
 shorter than `mintailrows` is tested at its first row, and each opening of a
 group is tested once. What is measured runs from that row through the group's
 summary, nested summaries included, and is capped at an empty frame like the
-rest.
+rest. The detail's own [`eject` nodes](#eject-nodes) are tested first. A row
+that one of them moves starts an empty column, so the two together make one
+eject, and leave no blank page between them.
 
 The default for both is 1, which is not a no-op: a title is never left at
 the bottom of a frame without a row after it, and a summary never starts
 a frame without a row before it.
+
+Each rule needs something to keep a row with. Where the title does not print,
+or the group has none, a `minrows` of 1 asks for nothing, and a larger one
+keeps that many rows together. Where the summary does not print, or the group
+has none, `mintailrows` asks for nothing at any value. Such a row is placed
+as any other band is: it may split, and it does not stop a frame from
+[balancing](#balanced-columns).
 
 No keep-together rule ejects from an [empty](#extent-and-fill) column,
 and nor does an `eject require` on any band. An eject there could offer

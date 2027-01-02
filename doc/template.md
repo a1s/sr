@@ -1369,7 +1369,9 @@ is the minimum number of detail rows that must follow the group title
 in the same frame; `mintailrows` the minimum that must precede the group
 summary. These are counted in rows, distinct from a section's line-counted
 `orphans` / `widows`, and the default of 1 for each already keeps a title
-and a summary off a frame of their own.
+and a summary off a frame of their own. Where the title does not print,
+a `minrows` of 1 has no effect, and none has a `mintailrows` of 1 where
+the summary does not print.
 See [layout.md](layout.md#keeping-content-together).
 
 Children: `style*`, `title?`, `summary?`, `columns?`, and exactly one of `group?`
