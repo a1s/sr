@@ -101,9 +101,6 @@
 - Report a `swapheader` title or a `swapfooter` summary that is taller
   than a page as an overflow.
 - Put the column footers above a `swapfooter` summary.
-- In an inline subreport whose columns start below the top of the page,
-  do not eject from a column that has no band in it, for `keeptogether`
-  or `require`.
 - In the columns of an inline subreport, do not move a group or a band
   to a column that has no more room than the column before it.
 - Update dependencies.
